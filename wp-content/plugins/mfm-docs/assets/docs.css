@@ -255,11 +255,12 @@
 .mfm-docs__help-text { padding: 0 1rem 0.5rem; color: var(--d-text); font-size: 0.9375rem; }
 .mfm-docs__help-text p { margin: 0 0 0.6rem; }
 
-/* Feedback page */
+/* Feedback page and contact form */
 .mfm-docs-page .mfm-docs--feedback .mfm-docs__head { padding-left: 0; padding-right: 0; }
 .mfm-docs__form label { display: block; margin-bottom: 0.3rem; font-weight: 600; }
 .mfm-docs__form input[type="text"],
 .mfm-docs__form input[type="email"],
+.mfm-docs__form select,
 .mfm-docs__form textarea {
   width: 100%;
   max-width: 40rem;

@@ -1,78 +1,163 @@
 /**
  * MFM News: approve once, send to the group and post on the website.
  *
- * A manager or owner of the Quaker Town Crier group emails a finished message
- * to mfm-news@ (an alias of admin@). Within 10 minutes the sender gets
- * "Approval required for <subject>": Approve and Deny buttons, then the
- * message as subscribers will see it. Approve sends it to the group from
- * "Midlothian Friends Meeting News" <mfm-news@> (replies to mfm-news-reply@
- * and the author) and posts it in the website's News category. Deny discards
- * it. Each Monday admin@ gets a list of anything waiting more than 48 hours.
+ * A manager or owner of GROUP emails a finished message to mfm-news@ (an
+ * alias of admin@). Within 10 minutes the sender gets "Approval required for
+ * <subject>" with Approve and Reject buttons above the message. Approve (and
+ * Confirm on the page that opens) sends it to GROUP from "Midlothian Friends
+ * Meeting News" <mfm-news@>, replies to mfm-news-reply@ and the author, and
+ * posts it in the website's News category as POST says. Reject discards it.
+ * Every message and decision is logged in the "MFM News log" Sheet in
+ * admin@'s Drive. Each Monday admin@ gets a list of anything waiting more
+ * than 48 hours.
  *
- * Runs as admin@midlothianfriends.org: reads admin@'s mail, sends as the
- * mfm-news@ alias, and is deployed as a web app for the Approve/Deny pages
- * (Execute as: Me, Who has access: Anyone).
+ * Runs as admin@midlothianfriends.org; deployed as a web app for the
+ * confirmation pages (Execute as: Me, Who has access: Anyone).
  *
- * Script properties (Project Settings → Script properties):
- *   WEBAPP_URL       the web app's /exec URL (Deploy → Manage deployments)
+ * Required script properties (Project Settings → Script properties):
+ *   GROUP            quaker-town-crier@midlothianfriends.org, or an existing
+ *                    test-…@midlothianfriends.org group. Its managers and owners may submit.
+ *   POST             ON (publish), DRAFT or OFF. ON only with the real group and
+ *                    the real website; a test group needs DRAFT or OFF.
  *   WP_URL           https://midlothianfriends.org
- *   WP_USER          qtc-publisher            (WordPress user, Author role)
+ *   WP_USER          qtc-publisher (WordPress user, Author role)
  *   WP_APP_PASSWORD  its application password
- *   GROUP            optional, default quaker-town-crier@midlothianfriends.org;
- *                    a test group while testing. Its managers and owners may submit.
- *   WEBSITE          optional: publish (default) | draft | off
- *   NEWS_CATEGORY    optional, default "news"
- *   SUBMIT, REPLY, FROM_NAME   optional overrides of the addresses and name below
- *   LINK_SECRET, SEEN_IDS, FAILED_IDS, R_<id>   kept by the script
+ *   WEBAPP_URL       the web app's /exec URL
+ * If any is missing or wrong, nothing is sent or posted and admin@ is told.
+ *
+ * Kept by the script: LOG_SHEET_ID, LINK_SECRET, SEEN_IDS, FAILED_IDS, SETUP_ERROR.
  *
  * Run by hand from the editor:
  *   testSetup        checks every setting and prints what it found
  *   installTriggers  checks mail every 10 minutes; Monday list at 8 AM
  */
 
-var VERSION = '2026-11-26';
+var VERSION = '2026-11-26b';
 
-var DEFAULTS = {
-  GROUP: 'quaker-town-crier@midlothianfriends.org',
-  SUBMIT: 'mfm-news@midlothianfriends.org',
-  REPLY: 'mfm-news-reply@midlothianfriends.org',
-  FROM_NAME: 'Midlothian Friends Meeting News',
-  WEBSITE: 'publish',
-  NEWS_CATEGORY: 'news'
-};
-var LOOK_BACK = 'newer_than:7d';   // how far back each check looks
-var STALE_HOURS = 48;              // Monday list: waiting longer than this
-var KEEP_DAYS = 90;                // decided records are forgotten after this
+var LIVE_GROUP = 'quaker-town-crier@midlothianfriends.org';
+var DOMAIN = 'midlothianfriends.org';
+var LIVE_SITE = 'midlothianfriends.org';
+var SUBMIT = 'mfm-news@midlothianfriends.org';
+var REPLY = 'mfm-news-reply@midlothianfriends.org';
+var FROM_NAME = 'Midlothian Friends Meeting News';
+var LOOK_BACK = 'newer_than:7d';
+var STALE_HOURS = 48;
 var KEEP_IDS = 500;
 var TZ = 'America/New_York';
 var LOGO = 'https://midlothianfriends.org/logo.png';
+var LOG_HEADERS = ['Received', 'Name', 'Email', 'Subject', 'Status', 'Decided by', 'Decided at', 'Website', 'Gmail ID'];
+
+/* ------------------------------------------------------------- settings */
+
+/**
+ * The settings, checked. Throws an Error naming the problem when one is
+ * missing or wrong. post is 'publish', 'draft' or 'off'.
+ */
+var config_cache_ = null;
+function config_() {
+  if (config_cache_) return config_cache_;
+  var p = PropertiesService.getScriptProperties();
+  var get = function (k) { return (p.getProperty(k) || '').trim(); };
+  var missing = ['GROUP', 'POST', 'WP_URL', 'WP_USER', 'WP_APP_PASSWORD', 'WEBAPP_URL']
+    .filter(function (k) { return !get(k); });
+  if (missing.length) throw new Error('Missing script propert' + (missing.length > 1 ? 'ies: ' : 'y: ') + missing.join(', '));
+
+  var group = get('GROUP').toLowerCase();
+  var isTest = new RegExp('^test-[a-z0-9._-]+@' + DOMAIN.replace(/\./g, '\\.') + '$').test(group);
+  if (group !== LIVE_GROUP && !isTest) {
+    throw new Error('GROUP must be ' + LIVE_GROUP + ' or a test-…@' + DOMAIN + ' group, not "' + group + '"');
+  }
+  try {
+    AdminDirectory.Groups.get(group);
+  } catch (e) {
+    throw new Error('GROUP ' + group + ' is not an existing group (' + e.message + ')');
+  }
+
+  var post = get('POST').toUpperCase();
+  if (['ON', 'DRAFT', 'OFF'].indexOf(post) < 0) throw new Error('POST must be ON, DRAFT or OFF, not "' + get('POST') + '"');
+
+  var wpUrl = get('WP_URL').replace(/\/+$/, '');
+  var host = (wpUrl.match(/^https?:\/\/([^\/:]+)/i) || [])[1];
+  if (!host) throw new Error('WP_URL must be a web address like https://' + LIVE_SITE);
+  var liveSite = host.toLowerCase().replace(/^www\./, '') === LIVE_SITE;
+  if (post === 'ON' && !(group === LIVE_GROUP && liveSite)) {
+    throw new Error('POST is ON, which is allowed only with GROUP ' + LIVE_GROUP + ' and WP_URL https://' +
+      LIVE_SITE + '. For testing use POST = DRAFT or OFF.');
+  }
+  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(get('WEBAPP_URL'))) {
+    throw new Error('WEBAPP_URL must be the web app\'s https://script.google.com/…/exec address');
+  }
+
+  config_cache_ = {
+    group: group,
+    live: group === LIVE_GROUP,
+    post: post === 'ON' ? 'publish' : post === 'DRAFT' ? 'draft' : 'off',
+    wpUrl: wpUrl,
+    auth: 'Basic ' + Utilities.base64Encode(get('WP_USER') + ':' + get('WP_APP_PASSWORD')),
+    webapp: get('WEBAPP_URL')
+  };
+  return config_cache_;
+}
+
+/** The settings, or null after telling admin@ (once per distinct problem). */
+function configOrReport_() {
+  var p = PropertiesService.getScriptProperties();
+  try {
+    var cfg = config_();
+    if (p.getProperty('SETUP_ERROR')) p.deleteProperty('SETUP_ERROR');
+    return cfg;
+  } catch (e) {
+    if (p.getProperty('SETUP_ERROR') !== e.message) {
+      p.setProperty('SETUP_ERROR', e.message);
+      notifyAdmin_('MFM News: setup needs fixing',
+        'MFM News has stopped: nothing will be sent or posted until this is fixed.\n\n' + e.message +
+        '\n\nFix it in the script\'s Project Settings → Script properties, then run testSetup.');
+    }
+    console.error('Setup: ' + e.message);
+    return null;
+  }
+}
+
+/** The wording that depends on the settings. */
+function words_(cfg) {
+  var group = cfg.live ? 'the News group' : cfg.group;
+  return {
+    group: group,
+    willPost: cfg.post === 'publish' ? ' and will post on the "News" page of the MFM website'
+      : cfg.post === 'draft' ? ' and will be saved as a draft on the "News" page of the MFM website' : '',
+    toPost: cfg.post === 'publish' ? ' and to post it on the News page of the MFM website'
+      : cfg.post === 'draft' ? ' and to save it as a draft on the News page of the MFM website' : '',
+    posted: cfg.post === 'publish' ? ' and has also been posted on the News page of the MFM website'
+      : cfg.post === 'draft' ? ' and has also been saved as a draft on the News page of the MFM website' : ''
+  };
+}
 
 /* ------------------------------------------------------------ entry points */
 
 /** Every 10 minutes: new messages to mfm-news@ get a review email. */
 function checkMail() {
+  var cfg = configOrReport_();
+  if (!cfg) return;
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
   try {
-    var props = PropertiesService.getScriptProperties();
     var seen = loadList_('SEEN_IDS');
     var failed = loadList_('FAILED_IDS');
-    var submit = prop_('SUBMIT');
-    var ids = listMessages_('(to:' + submit + ' OR deliveredto:' + submit + ') ' + LOOK_BACK)
-      .filter(function (id) { return seen.indexOf(id) < 0 && !props.getProperty('R_' + id); });
+    var ids = listMessages_('(to:' + SUBMIT + ' OR deliveredto:' + SUBMIT + ') ' + LOOK_BACK)
+      .filter(function (id) { return seen.indexOf(id) < 0 && !loadRecord_(id); });
     if (!ids.length) return;
 
-    var allowed = allowedSenders_();
+    var allowed = allowedSenders_(cfg);
     ids.reverse().forEach(function (id) {   // oldest first
       try {
-        intake_(id, allowed);
+        intake_(cfg, id, allowed);
         seen.push(id);
       } catch (e) {
         console.error('Message ' + id + ': ' + (e.stack || e));
-        if (failed.indexOf(id) < 0) {      // tell admin@ once; retried every 10 minutes
+        if (failed.indexOf(id) < 0) {
           failed.push(id);
           notifyAdmin_('MFM News: a message could not be handled',
-            'Gmail message ' + id + ' sent to ' + submit + ' could not be handled:\n\n' + e.message +
+            'Gmail message ' + id + ' sent to ' + SUBMIT + ' could not be handled:\n\n' + e.message +
             '\n\nThe script keeps trying every 10 minutes. Details are in its Executions log.');
         }
       }
@@ -84,17 +169,13 @@ function checkMail() {
   }
 }
 
-/** Mondays: list messages waiting more than 48 hours; forget old decided ones. */
+/** Mondays: list messages waiting more than 48 hours. */
 function mondayDigest() {
+  var cfg = configOrReport_();
+  if (!cfg) return;
   var now = Date.now();
-  var props = PropertiesService.getScriptProperties();
-  var stale = [];
-  records_().forEach(function (r) {
-    if (r.status === 'pending') {
-      if (now - r.received > STALE_HOURS * 3600e3) stale.push(r);
-    } else if (now - (r.decidedAt || r.received) > KEEP_DAYS * 86400e3) {
-      props.deleteProperty('R_' + r.id);
-    }
+  var stale = records_().filter(function (r) {
+    return r.status === 'pending' && now - r.received > STALE_HOURS * 3600e3;
   });
   if (!stale.length) return;
 
@@ -103,14 +184,14 @@ function mondayDigest() {
     return '<tr><td style="padding:10px 0;border-top:1px solid #cfd8e3">' +
       '<div style="font-weight:bold">' + esc_(r.subject) + '</div>' +
       '<div style="color:#5f6b78;font-size:14px">From ' + esc_(r.name || r.from) + ', ' + when_(r.received) + '</div>' +
-      '<div style="margin-top:8px">' + button_(link_(r, 'approve', admin), 'Approve', '#1E7B34') + ' ' +
-      button_(link_(r, 'deny', admin), 'Deny', '#111111') + '</div></td></tr>';
+      '<div style="margin-top:8px">' + button_(link_(cfg, r, 'approve', admin), 'Approve', '#1E7B34') + ' ' +
+      button_(link_(cfg, r, 'reject', admin), 'Reject', '#111111') + '</div></td></tr>';
   }).join('');
   GmailApp.sendEmail(admin, 'MFM News: ' + stale.length + ' message' + (stale.length > 1 ? 's' : '') +
     ' waiting for approval', stale.map(function (r) { return r.subject; }).join('\n'), {
     htmlBody: '<div style="font-family:Arial,sans-serif;font-size:16px;color:#1f2933">' +
-      '<p>These messages to ' + esc_(prop_('SUBMIT')) + ' have been waiting more than ' + STALE_HOURS +
-      ' hours. You can approve or deny them here, or remind the sender.</p>' +
+      '<p>These messages to ' + esc_(SUBMIT) + ' have been waiting more than ' + STALE_HOURS +
+      ' hours. You can approve or reject them here, or remind the sender.</p>' +
       '<table style="border-collapse:collapse;width:100%">' + rows + '</table></div>'
   });
 }
@@ -126,23 +207,29 @@ function installTriggers() {
 
 function testSetup() {
   console.log('MFM News ' + VERSION + ', running as ' + me_());
-  console.log('Group: ' + prop_('GROUP') + '   Website: ' + prop_('WEBSITE'));
-  console.log('May submit: ' + allowedSenders_().join(', '));
-  var sendAs = (Gmail.Users.Settings.SendAs.list('me').sendAs || []).map(function (s) { return s.sendAsEmail.toLowerCase(); });
-  console.log(prop_('SUBMIT') + (sendAs.indexOf(prop_('SUBMIT')) >= 0 ? ' is' : ' is NOT') + ' under Send mail as');
-  console.log('Web app: ' + webUrl_());
-  if (prop_('WEBSITE') !== 'off') {
-    var cfg = wpConfig_();
-    var u = wp_(cfg, 'get', '/wp/v2/users/me?context=edit');
-    console.log('WordPress: ' + u.username + ' (' + (u.roles || []).join(', ') + '), News category id ' + categoryId_(cfg));
+  var cfg;
+  try {
+    cfg = config_();
+  } catch (e) {
+    console.error('SETUP PROBLEM: ' + e.message);
+    return;
   }
-  var waiting = records_().filter(function (r) { return r.status === 'pending'; });
-  console.log('Waiting for approval: ' + waiting.length);
+  PropertiesService.getScriptProperties().deleteProperty('SETUP_ERROR');
+  console.log('Group: ' + cfg.group + (cfg.live ? ' (the real group)' : ' (test group)') +
+    '   Website: ' + cfg.post + ' on ' + cfg.wpUrl);
+  console.log('May submit: ' + allowedSenders_(cfg).join(', '));
+  var sendAs = (Gmail.Users.Settings.SendAs.list('me').sendAs || []).map(function (s) { return s.sendAsEmail.toLowerCase(); });
+  console.log(SUBMIT + (sendAs.indexOf(SUBMIT) >= 0 ? ' is' : ' is NOT') + ' under Send mail as');
+  console.log('Web app: ' + cfg.webapp);
+  var u = wp_(cfg, 'get', '/wp/v2/users/me?context=edit');
+  console.log('WordPress: ' + u.username + ' (' + (u.roles || []).join(', ') + '), News category id ' + categoryId_(cfg));
+  console.log('Log: ' + log_().getParent().getUrl());
+  console.log('Waiting for approval: ' + records_().filter(function (r) { return r.status === 'pending'; }).length);
 }
 
 /* ---------------------------------------------------------------- intake */
 
-function intake_(id, allowed) {
+function intake_(cfg, id, allowed) {
   var m = Gmail.Users.Messages.get('me', id, {
     format: 'metadata',
     metadataHeaders: ['From', 'Subject', 'In-Reply-To', 'Auto-Submitted', 'Authentication-Results']
@@ -154,38 +241,35 @@ function intake_(id, allowed) {
 
   if (h['in-reply-to'] || /^\s*(re|aw|sv)\s*:/i.test(subject)) return skip('a reply');
   if (h['auto-submitted'] && h['auto-submitted'].toLowerCase() !== 'no') return skip('automatic');
-  if (allowed.indexOf(from) < 0) return skip('not a manager of ' + prop_('GROUP'));
+  if (allowed.indexOf(from) < 0) return skip('not a manager of ' + cfg.group);
   if (/dmarc=fail/i.test(h['authentication-results'] || '')) return skip('failed sender check');
 
   var rec = { id: id, from: from, name: name_(h['from'] || ''), subject: subject,
     received: Number(m.internalDate), status: 'pending' };
   saveRecord_(rec);
-  sendReview_(rec);
+  sendReview_(cfg, rec);
   console.log('Review email sent to ' + from + ': ' + subject);
 }
 
-/** "Approval required for <subject>": buttons, notes, then the message itself. */
-function sendReview_(rec) {
+/** "Approval required for <subject>": instructions and buttons, then the message. */
+function sendReview_(cfg, rec) {
   var msg = load_(rec.id);
-  var site = prop_('WEBSITE');
-  var does = 'Approve sends it to ' + esc_(prop_('GROUP')) +
-    (site === 'publish' ? ' and posts it on the website\'s News page.' :
-      site === 'draft' ? ' and saves it as a draft on the website.' : '.');
+  var w = words_(cfg);
+  var p = function (s) { return '<p style="margin:0 0 12px">' + s + '</p>'; };
   var top =
     '<div style="font-family:Arial,sans-serif;font-size:16px;color:#1f2933;background:#f5f5f7;' +
     'border-radius:14px;padding:16px 18px;margin-bottom:18px">' +
-    '<div style="margin-bottom:14px">' + button_(link_(rec, 'approve', rec.from), 'Approve', '#1E7B34') +
-    '&nbsp;&nbsp;' + button_(link_(rec, 'deny', rec.from), 'Deny', '#111111') + '</div>' +
-    '<div>' + does + ' Deny discards it.</div>' +
-    '<div style="margin-top:8px;color:#5f6b78;font-size:14px">If you sent a corrected version of this ' +
-    'message, deny this one and approve only the corrected one. If an earlier version is already on the ' +
-    'website, approve this one and let admin@midlothianfriends.org know.</div>' +
+    p('Please select approve or reject below.') +
+    p('If you select approve, <b>' + esc_(rec.subject) + '</b> will be sent to ' + esc_(w.group) + w.willPost + '.') +
+    p('If you select reject, the email will be discarded.') +
+    p('If you have already submitted a corrected version of this email, then select reject.') +
+    '<div style="margin-top:16px">' + button_(link_(cfg, rec, 'approve', rec.from), 'Approve', '#1E7B34') +
+    '&nbsp;&nbsp;' + button_(link_(cfg, rec, 'reject', rec.from), 'Reject', '#111111') + '</div>' +
     '</div>' +
-    '<div style="color:#5f6b78;font-size:13px;font-family:Arial,sans-serif;margin-bottom:10px">' +
-    'Below is the message as subscribers will see it.</div>' +
     '<hr style="border:0;border-top:1px solid #cfd8e3;margin:0 0 18px">';
   GmailApp.sendEmail(rec.from, 'Approval required for ' + rec.subject,
-    'Approve: ' + link_(rec, 'approve', rec.from) + '\nDeny: ' + link_(rec, 'deny', rec.from) + '\n\n' + plain_(msg.html), {
+    'Approve: ' + link_(cfg, rec, 'approve', rec.from) + '\nReject: ' + link_(cfg, rec, 'reject', rec.from) +
+    '\n\n' + plain_(msg.html), {
       name: 'MFM News',
       htmlBody: top + msg.html,
       inlineImages: msg.inline,
@@ -195,87 +279,100 @@ function sendReview_(rec) {
 
 /* -------------------------------------------------------------- decisions */
 
-/** Called from the confirmation page. Returns {ok, message}. */
+/**
+ * Called from the confirmation page. Returns {ok, message, link}; a "%LINK%"
+ * in message marks where the page puts the link.
+ */
 function decide(id, action, r, s) {
-  if (['approve', 'deny'].indexOf(action) < 0 || !id || !r || s !== sign_(id, action, r)) {
-    return { ok: false, message: 'This link is not valid.' };
+  if (['approve', 'reject'].indexOf(action) < 0 || !id || !r || s !== sign_(id, action, r)) {
+    return { ok: false, message: 'This link is not valid. Please close this page.' };
   }
+  var cfg = configOrReport_();
+  if (!cfg) return { ok: false, message: SETUP_MSG };
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
     var rec = loadRecord_(id);
-    if (!rec) return { ok: false, message: 'This message is no longer waiting for approval.' };
+    if (!rec) return { ok: false, message: 'This message is no longer waiting for approval. Please close this page.' };
     if (rec.status !== 'pending') return { ok: true, message: already_(rec) };
 
     rec.decidedBy = r.toLowerCase();
     rec.decidedAt = Date.now();
-    if (action === 'deny') {
-      rec.status = 'denied';
+    if (action === 'reject') {
+      rec.status = 'rejected';
       saveRecord_(rec);
-      return { ok: true, message: 'Denied. Nothing was sent or posted.' };
+      return { ok: true, message: rec.subject + ' has been discarded. Please close this page.' };
     }
 
     var msg = load_(id);
-    GmailApp.sendEmail(prop_('GROUP'), rec.subject, plain_(msg.html), {
-      from: prop_('SUBMIT'),
-      name: prop_('FROM_NAME'),
-      replyTo: prop_('REPLY') + ', ' + rec.from,
+    var w = words_(cfg);
+    GmailApp.sendEmail(cfg.group, rec.subject, plain_(msg.html), {
+      from: SUBMIT,
+      name: FROM_NAME,
+      replyTo: REPLY + ', ' + rec.from,
       htmlBody: msg.html,
       inlineImages: msg.inline,
       attachments: msg.attachments
     });
     rec.status = 'approved';
+    rec.website = cfg.post === 'off' ? 'not posted (POST = OFF)' : '';
     saveRecord_(rec);
-
-    var done = 'Approved and sent to ' + prop_('GROUP') + '.';
-    var site = prop_('WEBSITE');
-    if (site !== 'off') {
-      try {
-        var post = publish_(msg, rec, site);
-        rec.postId = post.id;
-        rec.postLink = post.link;
-        done = site === 'draft' ? 'Approved, sent to ' + prop_('GROUP') + ' and saved as a website draft.'
-          : 'Approved, sent to ' + prop_('GROUP') + ' and posted on the website.';
-      } catch (e) {
-        rec.websiteError = e.message;
-        console.error('Website post for ' + id + ': ' + (e.stack || e));
-        notifyAdmin_('MFM News: sent but not posted on the website',
-          '"' + rec.subject + '" was approved and sent to the group, but posting it on the website failed:\n\n' +
-          e.message + '\n\nAdd it to News by hand in wp-admin (the email itself went out normally).');
-        done = 'Approved and sent to ' + prop_('GROUP') + '. Posting it on the website failed; admin@ has been told.';
-      }
-      saveRecord_(rec);
+    if (cfg.post === 'off') {
+      return { ok: true, message: rec.subject + ' has been emailed to ' + w.group + '. Please close this page.' };
     }
-    return { ok: true, message: done, link: rec.postId && site === 'publish' ? rec.postLink : '' };
+
+    try {
+      var post = publish_(cfg, msg, rec);
+      var link = cfg.post === 'publish' ? post.link : cfg.wpUrl + '/wp-admin/post.php?post=' + post.id + '&action=edit';
+      rec.website = (cfg.post === 'draft' ? 'draft: ' : '') + link;
+      saveRecord_(rec);
+      return { ok: true, link: link,
+        message: rec.subject + ' has been emailed to ' + w.group + w.posted + '. Please check the post at %LINK% and close this page.' };
+    } catch (e) {
+      rec.website = 'FAILED: ' + e.message;
+      saveRecord_(rec);
+      console.error('Website post for ' + id + ': ' + (e.stack || e));
+      notifyAdmin_('MFM News: sent but not posted on the website',
+        '"' + rec.subject + '" was approved and emailed to ' + cfg.group + ', but posting it on the website failed:\n\n' +
+        e.message + '\n\nAdd it to News by hand in wp-admin (the email itself went out normally).');
+      return { ok: false, message: rec.subject + ' has been emailed to ' + w.group +
+        ', but posting it on the website failed; admin@ has been told. Please close this page.' };
+    }
   } finally {
     lock.releaseLock();
   }
 }
 
+var SETUP_MSG = 'MFM News isn\'t set up correctly, so nothing was sent or posted. admin@ has been told; ' +
+  'the links in your email will work again once it\'s fixed. Please close this page.';
+
 function already_(rec) {
   var by = rec.decidedBy ? ' by ' + rec.decidedBy : '';
-  return 'Already ' + rec.status + by + ' on ' + when_(rec.decidedAt) + '.';
+  return rec.subject + ' was already ' + rec.status + by + ' on ' + when_(rec.decidedAt) + '. Please close this page.';
 }
 
 /* ------------------------------------------------------------- web pages */
 
 function doGet(e) {
   var p = (e && e.parameter) || {};
-  var view = { state: 'invalid', message: 'This link is not valid.' };
-  if (['approve', 'deny'].indexOf(p.a) >= 0 && p.id && p.r && p.s === sign_(p.id, p.a, p.r)) {
-    var rec = loadRecord_(p.id);
-    if (!rec) {
-      view.message = 'This message is no longer waiting for approval.';
+  var view = { state: 'done', ok: false, message: 'This link is not valid. Please close this page.' };
+  if (['approve', 'reject'].indexOf(p.a) >= 0 && p.id && p.r && p.s === sign_(p.id, p.a, p.r)) {
+    var cfg = configOrReport_();
+    var rec = cfg && loadRecord_(p.id);
+    if (!cfg) {
+      view.message = SETUP_MSG;
+    } else if (!rec) {
+      view.message = 'This message is no longer waiting for approval. Please close this page.';
     } else if (rec.status !== 'pending') {
-      view = { state: 'done', message: already_(rec) };
+      view = { state: 'done', ok: true, message: already_(rec) };
     } else {
+      var w = words_(cfg);
       view = {
         state: 'ask', action: p.a, id: p.id, r: p.r, s: p.s,
         subject: rec.subject, from: rec.name ? rec.name + ' <' + rec.from + '>' : rec.from,
         received: when_(rec.received),
-        question: p.a === 'approve'
-          ? 'Send this message to ' + prop_('GROUP') + (prop_('WEBSITE') === 'publish' ? ' and post it on the website?' : '?')
-          : 'Discard this message? Nothing will be sent or posted.'
+        before: p.a === 'approve' ? 'Select confirm to send ' : 'Select confirm to discard ',
+        after: p.a === 'approve' ? ' to ' + w.group + w.toPost + '. Otherwise select cancel.' : '. Otherwise select cancel.'
       };
     }
   }
@@ -285,8 +382,8 @@ function doGet(e) {
   return t.evaluate().setTitle('Confirm News Email').addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 
-function link_(rec, action, to) {
-  return webUrl_() + '?a=' + action + '&id=' + encodeURIComponent(rec.id) + '&r=' + encodeURIComponent(to) +
+function link_(cfg, rec, action, to) {
+  return cfg.webapp + '?a=' + action + '&id=' + encodeURIComponent(rec.id) + '&r=' + encodeURIComponent(to) +
     '&s=' + sign_(rec.id, action, to);
 }
 
@@ -427,8 +524,7 @@ function esc_(s) {
 
 /* ------------------------------------------------------------- WordPress */
 
-function publish_(msg, rec, mode) {
-  var cfg = wpConfig_();
+function publish_(cfg, msg, rec) {
   var stamp = Utilities.formatDate(new Date(rec.received), TZ, 'yyyy-MM-dd');
   var html = msg.html;
   Object.keys(msg.inline).forEach(function (key) {
@@ -443,17 +539,9 @@ function publish_(msg, rec, mode) {
   return wp_(cfg, 'post', '/wp/v2/posts', {
     title: rec.subject,
     content: html,
-    status: mode === 'draft' ? 'draft' : 'publish',
+    status: cfg.post === 'publish' ? 'publish' : 'draft',
     categories: [categoryId_(cfg)]
   });
-}
-
-function wpConfig_() {
-  var url = (prop_('WP_URL')).replace(/\/+$/, '');
-  var user = prop_('WP_USER');
-  var pass = prop_('WP_APP_PASSWORD');
-  if (!url || !user || !pass) throw new Error('Set WP_URL, WP_USER and WP_APP_PASSWORD in Script properties.');
-  return { url: url, auth: 'Basic ' + Utilities.base64Encode(user + ':' + pass) };
 }
 
 function wp_(cfg, method, path, payload, contentType, headers) {
@@ -466,7 +554,7 @@ function wp_(cfg, method, path, payload, contentType, headers) {
     opts.contentType = contentType || 'application/json';
     opts.payload = contentType ? payload : JSON.stringify(payload);
   }
-  var r = UrlFetchApp.fetch(cfg.url + '/wp-json' + path, opts);
+  var r = UrlFetchApp.fetch(cfg.wpUrl + '/wp-json' + path, opts);
   if (r.getResponseCode() >= 300) {
     throw new Error('WordPress ' + method.toUpperCase() + ' ' + path + ' → ' + r.getResponseCode() + ': ' +
       r.getContentText().slice(0, 300));
@@ -477,8 +565,8 @@ function wp_(cfg, method, path, payload, contentType, headers) {
 var categoryCache_ = null;
 function categoryId_(cfg) {
   if (categoryCache_ === null) {
-    var r = wp_(cfg, 'get', '/wp/v2/categories?slug=' + encodeURIComponent(prop_('NEWS_CATEGORY')));
-    if (!r.length) throw new Error('No category with slug "' + prop_('NEWS_CATEGORY') + '" on ' + cfg.url);
+    var r = wp_(cfg, 'get', '/wp/v2/categories?slug=news');
+    if (!r.length) throw new Error('No "news" category on ' + cfg.wpUrl);
     categoryCache_ = r[0].id;
   }
   return categoryCache_;
@@ -491,35 +579,111 @@ function upload_(cfg, blob, filename) {
   return media.source_url;
 }
 
-/* ------------------------------------------------------------ bookkeeping */
+/* -------------------------------------------------------- the log Sheet */
 
-function prop_(name) {
-  return PropertiesService.getScriptProperties().getProperty(name) || DEFAULTS[name] || '';
+/** The "Log" tab of the MFM News log spreadsheet, created on first use. */
+var log_cache_ = null;
+function log_() {
+  if (log_cache_) return log_cache_;
+  var p = PropertiesService.getScriptProperties();
+  var ss = null;
+  var id = p.getProperty('LOG_SHEET_ID');
+  if (id) {
+    try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; }
+  }
+  if (!ss) {
+    ss = SpreadsheetApp.create('MFM News log');
+    p.setProperty('LOG_SHEET_ID', ss.getId());
+    var sh = ss.getSheets()[0].setName('Log');
+    sh.getRange(1, 1, 1, LOG_HEADERS.length).setValues([LOG_HEADERS]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.getRange('A:A').setNumberFormat('yyyy-mm-dd h:mm am/pm');
+    sh.getRange('G:G').setNumberFormat('yyyy-mm-dd h:mm am/pm');
+    sh.getRange('I:I').setNumberFormat('@');
+    sh.setColumnWidth(4, 320);
+    sh.setColumnWidth(8, 320);
+    migrateProperties_(sh);
+  }
+  log_cache_ = ss.getSheetByName('Log') || ss.getSheets()[0];
+  return log_cache_;
 }
+
+/** Moves records kept as R_<id> script properties (version 2026-11-26) into the log. */
+function migrateProperties_(sh) {
+  var p = PropertiesService.getScriptProperties();
+  var all = p.getProperties();
+  Object.keys(all).filter(function (k) { return k.indexOf('R_') === 0; }).forEach(function (k) {
+    try {
+      var r = JSON.parse(all[k]);
+      if (r.status === 'denied') r.status = 'rejected';
+      sh.appendRow(toRow_(r));
+    } catch (e) {
+      console.warn('Could not move ' + k + ': ' + e.message);
+    }
+    p.deleteProperty(k);
+  });
+}
+
+function toRow_(r) {
+  return [new Date(r.received), r.name || '', r.from, r.subject, r.status, r.decidedBy || '',
+    r.decidedAt ? new Date(r.decidedAt) : '', r.website || '', r.id];
+}
+
+function fromRow_(v) {
+  return {
+    received: v[0] instanceof Date ? v[0].getTime() : Number(v[0]),
+    name: v[1], from: v[2], subject: String(v[3]), status: v[4], decidedBy: v[5],
+    decidedAt: v[6] instanceof Date ? v[6].getTime() : (v[6] ? Number(v[6]) : null),
+    website: v[7], id: String(v[8])
+  };
+}
+
+function rowOf_(id) {
+  var sh = log_();
+  var last = sh.getLastRow();
+  if (last < 2) return 0;
+  var cell = sh.getRange(2, 9, last - 1, 1).createTextFinder(String(id)).matchEntireCell(true).findNext();
+  return cell ? cell.getRow() : 0;
+}
+
+function saveRecord_(rec) {
+  var sh = log_();
+  var row = rowOf_(rec.id);
+  if (row) sh.getRange(row, 1, 1, LOG_HEADERS.length).setValues([toRow_(rec)]);
+  else sh.appendRow(toRow_(rec));
+}
+
+function loadRecord_(id) {
+  var row = rowOf_(id);
+  return row ? fromRow_(log_().getRange(row, 1, 1, LOG_HEADERS.length).getValues()[0]) : null;
+}
+
+function records_() {
+  var sh = log_();
+  var last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, LOG_HEADERS.length).getValues().map(fromRow_);
+}
+
+/* ------------------------------------------------------------ bookkeeping */
 
 function me_() {
   return Session.getEffectiveUser().getEmail().toLowerCase();
 }
 
-function webUrl_() {
-  var url = prop_('WEBAPP_URL') || ScriptApp.getService().getUrl();
-  if (!url) throw new Error('Deploy the script as a web app and put its /exec URL in the WEBAPP_URL property.');
-  return url;
-}
-
-/** The group's managers and owners; admin@'s aliases count when admin@ is one. */
-function allowedSenders_() {
+/** GROUP's managers and owners; admin@'s aliases count when admin@ is one. */
+function allowedSenders_(cfg) {
   var out = [];
   var token;
   do {
-    var r = AdminDirectory.Members.list(prop_('GROUP'), { roles: 'OWNER,MANAGER', pageToken: token });
+    var r = AdminDirectory.Members.list(cfg.group, { roles: 'OWNER,MANAGER', pageToken: token });
     (r.members || []).forEach(function (m) { if (m.email) out.push(m.email.toLowerCase()); });
     token = r.nextPageToken;
   } while (token);
   if (out.indexOf(me_()) >= 0) {
     (Gmail.Users.Settings.SendAs.list('me').sendAs || []).forEach(function (s) { out.push(s.sendAsEmail.toLowerCase()); });
   }
-  var never = [prop_('SUBMIT').toLowerCase(), prop_('REPLY').toLowerCase()];
+  var never = [SUBMIT, REPLY];
   return out.filter(function (a, i) { return never.indexOf(a) < 0 && out.indexOf(a) === i; });
 }
 
@@ -532,21 +696,6 @@ function listMessages_(q) {
     token = r.nextPageToken;
   } while (token);
   return ids;
-}
-
-function saveRecord_(rec) {
-  PropertiesService.getScriptProperties().setProperty('R_' + rec.id, JSON.stringify(rec));
-}
-
-function loadRecord_(id) {
-  var v = PropertiesService.getScriptProperties().getProperty('R_' + id);
-  return v ? JSON.parse(v) : null;
-}
-
-function records_() {
-  var all = PropertiesService.getScriptProperties().getProperties();
-  return Object.keys(all).filter(function (k) { return k.indexOf('R_') === 0; })
-    .map(function (k) { return JSON.parse(all[k]); });
 }
 
 function loadList_(key) {

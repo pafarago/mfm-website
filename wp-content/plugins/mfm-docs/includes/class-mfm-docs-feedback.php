@@ -46,10 +46,27 @@ class MFM_Docs_Feedback {
 		return $from ? add_query_arg( 'from', rawurlencode( $from ), $url ) : $url;
 	}
 
-	/** The page to go back to: the "from" address if it is on this site, else Home. */
+	/**
+	 * The page to go back to: the "from" address if it is on this site, else
+	 * the page the browser came from, else Home. Never the form itself (an
+	 * empty "from" used to make Cancel reload the form).
+	 */
 	public static function back_url(): string {
-		$from = isset( $_REQUEST['from'] ) ? esc_url_raw( wp_unslash( (string) $_REQUEST['from'] ) ) : '';
-		return wp_validate_redirect( $from, home_url( '/' ) );
+		return self::safe_back( isset( $_REQUEST['from'] ) ? (string) wp_unslash( $_REQUEST['from'] ) : '', 'docs/feedback' );
+	}
+
+	/** A same-site address to return to, falling back to the referrer, then Home; never one containing $not. */
+	public static function safe_back( string $from, string $not = '' ): string {
+		$home = home_url( '/' );
+		$from = esc_url_raw( trim( $from ) );
+		if ( '' === $from ) {
+			$from = (string) wp_get_referer();
+		}
+		$url = '' !== $from ? wp_validate_redirect( $from, $home ) : $home;
+		if ( '' === $url || ( '' !== $not && false !== strpos( $url, $not ) ) ) {
+			$url = $home;
+		}
+		return $url;
 	}
 
 	public static function template( string $template ): string {
@@ -162,7 +179,7 @@ class MFM_Docs_Feedback {
 		$message = mb_substr( $message, 0, self::MAX_LEN );
 		$to      = (string) ( MFM_Docs_Settings::get()['feedback_to'] ?? '' );
 		$page    = wp_make_link_relative( $back ) ?: '/';
-		$subject = sprintf( 'Website feedback (%s)', $page );
+		$subject = sprintf( '[MFM Feedback] Website feedback (%s)', $page );
 		$body    = sprintf(
 			"%s\n\n-- \nFrom: %s\nEmail: %s\nPage: %s\nSent: %s\nBrowser: %s\n",
 			$message,
@@ -186,12 +203,12 @@ class MFM_Docs_Feedback {
 	}
 
 	/** "<time>.<signature>", so the form's age can be checked without a session. */
-	private static function stamp(): string {
+	public static function stamp(): string {
 		$t = (string) time();
 		return $t . '.' . substr( wp_hash( 'mfm-fb-' . $t, 'nonce' ), 0, 16 );
 	}
 
-	private static function stamp_ok( string $stamp ): bool {
+	public static function stamp_ok( string $stamp ): bool {
 		[ $t, $sig ] = array_pad( explode( '.', $stamp, 2 ), 2, '' );
 		if ( ! ctype_digit( $t ) || ! hash_equals( substr( wp_hash( 'mfm-fb-' . $t, 'nonce' ), 0, 16 ), $sig ) ) {
 			return false;

@@ -21,15 +21,17 @@ straight to their group as before; the script never sees them.
    `appsscript.json` (Project Settings → Show "appsscript.json").
 5. **Deploy → New deployment → Web app**: Execute as *Me*, Who has access
    *Anyone*. Copy the /exec URL.
-6. **Script properties:** `WEBAPP_URL` (step 5), `WP_URL`
-   (`https://midlothianfriends.org`), `WP_USER`, `WP_APP_PASSWORD`. For a
-   trial run also set `GROUP` to a test group and `WEBSITE` to `draft` or
-   `off`.
+6. **Script properties** (all required): `GROUP`, `POST`, `WP_URL`,
+   `WP_USER`, `WP_APP_PASSWORD`, `WEBAPP_URL` (step 5). `GROUP` is
+   quaker-town-crier@ or an existing test-…@ group; `POST` is ON, DRAFT or
+   OFF, and ON is allowed only with quaker-town-crier@ and
+   https://midlothianfriends.org. For a trial: a test- group and `POST` =
+   DRAFT.
 7. Run `testSetup` (approve the permissions) and read the log, then run
    `installTriggers`.
 
 After changing the code: Deploy → Manage deployments → edit → Version: New
-version, so the Approve/Deny pages use it. The /exec URL stays the same.
+version, so the confirmation pages use it. The /exec URL stays the same.
 
 ## How it behaves
 
@@ -37,12 +39,17 @@ version, so the Approve/Deny pages use it. The /exec URL stays the same.
   "Approval required for <subject>".
 - Replies (In-Reply-To, or a subject starting "Re:"), automatic mail and mail
   from anyone who is not a manager or owner of `GROUP` are ignored.
-- Approve and Deny links open a confirmation page ("Confirm News Email") that
-  needs one more click, so mail scanners that open links can't decide
+- Approve and Reject buttons open a confirmation page ("Confirm News Email")
+  that needs one more click (Confirm), so mail scanners that open links can't decide
   anything. The first decision counts; the page says so on later visits.
 - Approved messages go to `GROUP` from "Midlothian Friends Meeting News"
-  <mfm-news@>, Reply-To mfm-news-reply@ and the author. The website post is
-  titled with the subject; pictures and attachments go to the Media Library.
-- Mondays around 8 AM, admin@ gets a list (with Approve/Deny links) of
+  <mfm-news@>, Reply-To mfm-news-reply@ and the author. The website post
+  (published, draft or none, as `POST` says) is titled with the subject;
+  pictures and attachments go to the Media Library.
+- Mondays around 8 AM, admin@ gets a list (with Approve/Reject links) of
   messages waiting more than 48 hours. No list when nothing is waiting.
+- Every message and decision is a row in the "MFM News log" Sheet in
+  admin@'s Drive (created on first use; its ID is in `LOG_SHEET_ID`).
+- If a required setting is missing or wrong, nothing is sent or posted,
+  admin@ gets one email naming the problem, and the pages say so.
 - If something fails, admin@ gets one email about it.

@@ -178,7 +178,16 @@ How the lists read Drive:
   feedback to MFM* (a form at `/docs/feedback/` that emails the address set
   there, records@ by default, through MFM Mail; a nonce, a hidden field, a
   3-second minimum and 5 messages an hour per visitor keep spam out) and
-  *Return to Home page*.
+  *Return to Home page*. Its subject starts with `[MFM Feedback]`. Cancel
+  returns to the page the visitor came from (or Home), never to the form.
+- **Contact form:** put `[mfm_contact]` on a page (the Contact page). Name,
+  email (both required), "What's this about?" (Request the Zoom link,
+  General question, Website or Handbook, Something else) and a message
+  (optional for a Zoom request). Everything goes to admin@ with the subject
+  `[MFM Contact: Zoom link|General question|Website|Other] <name>`, so Gmail
+  filters can forward each kind; Reply-To is the visitor. Same spam
+  protection as the feedback form. A link to `/contact/?topic=zoom` opens it
+  with the Zoom request chosen.
 
 ## Cutover from mfm-classic / embed-all-shortcode
 

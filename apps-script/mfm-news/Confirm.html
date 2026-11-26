@@ -26,7 +26,6 @@
   .summary .meta { font-size:.85em; color:var(--muted); margin:0; }
   .note { background:#e8f3ea; border-radius:14px; padding:.7em .85em; margin-bottom:var(--gap); font-size:.95em; }
   .note.bad { background:#fdecea; color:var(--error); }
-  .closeNote { text-align:center; margin-top:1.6em; }
   .grow { flex:1; min-height:var(--gap); }
   .pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
   button { font:inherit; font-size:1.05em; font-weight:600; min-height:clamp(52px, 7vh, 64px); border:0; border-radius:16px;
@@ -36,7 +35,7 @@
   .go { background:var(--go); color:#fff; }   .go:active { background:var(--go-press); }
   .stop { background:var(--stop); color:#fff; }
   .back { background:#fff; color:var(--ink); border:2px solid var(--line); }
-  a { color:var(--link); font-weight:600; }
+  a { color:var(--link); font-weight:600; word-break:break-all; }
   [hidden] { display:none !important; }
 </style>
 </head>
@@ -51,19 +50,13 @@
         <p class="subject"><?= view.subject ?></p>
         <p class="meta">From <?= view.from ?><br><?= view.received ?></p>
       </div>
-      <p><?= view.question ?></p>
+      <p><?= view.before ?><strong><?= view.subject ?></strong><?= view.after ?></p>
     </div>
-  <? } ?>
-
-  <div id="result" class="note<?= view.state === 'invalid' ? ' bad' : '' ?>" <?= view.state === 'ask' ? 'hidden' : '' ?>><?= view.message || '' ?></div>
-  <p id="postLink" hidden><a target="_blank" rel="noopener">See the post on the website</a></p>
-  <p class="closeNote" id="close" <?= view.state === 'ask' ? 'hidden' : '' ?>>You can close this page.</p>
-
-  <? if (view.state === 'ask') { ?>
+    <div id="result" class="note" hidden></div>
     <div class="grow"></div>
     <div class="pair" id="buttons">
       <button class="back" id="cancel" type="button">Cancel</button>
-      <button class="<?= view.action === 'approve' ? 'go' : 'stop' ?>" id="ok" type="button"><?= view.action === 'approve' ? 'Approve' : 'Deny' ?></button>
+      <button class="<?= view.action === 'approve' ? 'go' : 'stop' ?>" id="ok" type="button">Confirm</button>
     </div>
     <span id="data" hidden data-id="<?= view.id ?>" data-a="<?= view.action ?>" data-r="<?= view.r ?>" data-s="<?= view.s ?>"></span>
     <script>
@@ -75,27 +68,36 @@
           document.getElementById('ask').hidden = true;
           document.getElementById('buttons').hidden = true;
           var r = document.getElementById('result');
-          r.textContent = message;
+          r.textContent = '';
+          var parts = String(message).split('%LINK%');
+          r.appendChild(document.createTextNode(parts[0]));
+          if (parts.length > 1) {
+            var a = document.createElement('a');
+            a.href = link || '#';
+            a.target = '_blank';
+            a.rel = 'noopener';
+            a.textContent = link || '';
+            r.appendChild(a);
+            r.appendChild(document.createTextNode(parts.slice(1).join('')));
+          }
           r.className = 'note' + (bad ? ' bad' : '');
           r.hidden = false;
-          if (link) {
-            var p = document.getElementById('postLink');
-            p.querySelector('a').href = link;
-            p.hidden = false;
-          }
-          document.getElementById('close').hidden = false;
         }
-        cancel.addEventListener('click', function () { finish('Cancelled. Nothing was changed; the link in your email still works.'); });
+        cancel.addEventListener('click', function () {
+          finish('Nothing was changed. The buttons in your email still work. Please close this page.');
+        });
         ok.addEventListener('click', function () {
           ok.disabled = cancel.disabled = true;
           ok.textContent = 'Working…';
           google.script.run
             .withSuccessHandler(function (res) { finish(res.message, !res.ok, res.link); })
-            .withFailureHandler(function (err) { finish('Something went wrong: ' + err.message, true); })
+            .withFailureHandler(function (err) { finish('Something went wrong: ' + err.message + ' Please close this page.', true); })
             .decide(d.id, d.a, d.r, d.s);
         });
       })();
     </script>
+  <? } else { ?>
+    <div class="note<?= view.ok ? '' : ' bad' ?>"><?= view.message ?></div>
   <? } ?>
 </main>
 </body>
