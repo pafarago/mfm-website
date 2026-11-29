@@ -17,21 +17,23 @@ straight to their group as before; the script never sees them.
    `mfm-news@midlothianfriends.org`, "Treat as an alias" ticked.
 3. **WordPress:** user `qtc-publisher` (Author) with an application password.
 4. **Apps Script**, signed in as admin@: one project with `Code.js` (as
-   Code.gs), `Confirm.html` (File → New → HTML, name it `Confirm`) and
-   `appsscript.json` (Project Settings → Show "appsscript.json").
+   Code.gs) and `appsscript.json` (Project Settings → Show
+   "appsscript.json"), or `clasp push` from this folder.
 5. **Deploy → New deployment → Web app**: Execute as *Me*, Who has access
    *Anyone*. Copy the /exec URL.
 6. **Script properties** (all required): `GROUP`, `POST`, `WP_URL`,
-   `WP_USER`, `WP_APP_PASSWORD`, `WEBAPP_URL` (step 5). `GROUP` is
-   quaker-town-crier@ or an existing test-…@ group; `POST` is ON, DRAFT or
-   OFF, and ON is allowed only with quaker-town-crier@ and
-   https://midlothianfriends.org. For a trial: a test- group and `POST` =
-   DRAFT.
+   `WP_USER`, `WP_APP_PASSWORD`, `API_KEY`. `GROUP` is quaker-town-crier@
+   or an existing test-…@ group; `POST` is ON, DRAFT or OFF, and ON is
+   allowed only with quaker-town-crier@ and https://midlothianfriends.org.
+   `API_KEY` is a random string (`openssl rand -hex 24`) that also goes in
+   the site's wp-config.php, with the web app URL from step 5:
+   `define( 'MFM_NEWS_WEBAPP', 'https://script.google.com/macros/s/…/exec' );`
+   `define( 'MFM_NEWS_KEY', '<API_KEY>' );`
 7. Run `testSetup` (approve the permissions) and read the log, then run
    `installTriggers`.
 
 After changing the code: Deploy → Manage deployments → edit → Version: New
-version, so the confirmation pages use it. The /exec URL stays the same.
+version, so the website's calls use it. The /exec URL stays the same.
 
 ## How it behaves
 
@@ -39,8 +41,11 @@ version, so the confirmation pages use it. The /exec URL stays the same.
   "Approval required for <subject>".
 - Replies (In-Reply-To, or a subject starting "Re:"), automatic mail and mail
   from anyone who is not a manager or owner of `GROUP` are ignored.
-- Approve and Reject buttons open a confirmation page ("Confirm News Email")
-  that needs one more click (Confirm), so mail scanners that open links can't decide
+- Approve and Reject buttons open the website's Confirm News Email page
+  (`/news-confirm/`, mfm-docs plugin), which needs one more click (Confirm).
+  The website asks this script server to server, so the visitor's browser
+  never opens script.google.com (several signed-in Google accounts used to
+  break Apps Script pages), so mail scanners that open links can't decide
   anything. The first decision counts; the page says so on later visits.
 - Approved messages go to `GROUP` from "Midlothian Friends Meeting News"
   <mfm-news@>, Reply-To mfm-news-reply@ and the author. The website post

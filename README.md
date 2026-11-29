@@ -188,6 +188,10 @@ How the lists read Drive:
   filters can forward each kind; Reply-To is the visitor. Same spam
   protection as the feedback form. A link to `/contact/?topic=zoom` opens it
   with the Zoom request chosen.
+- **Confirm News Email** (`/news-confirm/`): the page the Approve/Reject
+  buttons in MFM News review emails open. It asks the MFM News Apps Script
+  server to server; needs `MFM_NEWS_WEBAPP` and `MFM_NEWS_KEY` in
+  wp-config.php (see apps-script/mfm-news/README.md).
 
 ## Cutover from mfm-classic / embed-all-shortcode
 

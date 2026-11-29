@@ -11,8 +11,11 @@
  * admin@'s Drive. Each Monday admin@ gets a list of anything waiting more
  * than 48 hours.
  *
- * Runs as admin@midlothianfriends.org; deployed as a web app for the
- * confirmation pages (Execute as: Me, Who has access: Anyone).
+ * Runs as admin@midlothianfriends.org. The Approve/Reject buttons link to
+ * the website's Confirm News Email page (/news-confirm/, in the mfm-docs
+ * plugin), which talks to this script server to server through its web app
+ * (Execute as: Me, Who has access: Anyone) using the shared API_KEY. The
+ * visitor's browser never opens script.google.com.
  *
  * Required script properties (Project Settings → Script properties):
  *   GROUP            quaker-town-crier@midlothianfriends.org, or an existing
@@ -22,7 +25,8 @@
  *   WP_URL           https://midlothianfriends.org
  *   WP_USER          qtc-publisher (WordPress user, Author role)
  *   WP_APP_PASSWORD  its application password
- *   WEBAPP_URL       the web app's /exec URL
+ *   API_KEY          shared with the website (MFM_NEWS_KEY in wp-config.php),
+ *                    at least 24 random characters
  * If any is missing or wrong, nothing is sent or posted and admin@ is told.
  *
  * Kept by the script: LOG_SHEET_ID, LINK_SECRET, SEEN_IDS, FAILED_IDS, SETUP_ERROR.
@@ -32,7 +36,7 @@
  *   installTriggers  checks mail every 10 minutes; Monday list at 8 AM
  */
 
-var VERSION = '2026-11-26b';
+var VERSION = '2026-11-29';
 
 var LIVE_GROUP = 'quaker-town-crier@midlothianfriends.org';
 var DOMAIN = 'midlothianfriends.org';
@@ -58,7 +62,7 @@ function config_() {
   if (config_cache_) return config_cache_;
   var p = PropertiesService.getScriptProperties();
   var get = function (k) { return (p.getProperty(k) || '').trim(); };
-  var missing = ['GROUP', 'POST', 'WP_URL', 'WP_USER', 'WP_APP_PASSWORD', 'WEBAPP_URL']
+  var missing = ['GROUP', 'POST', 'WP_URL', 'WP_USER', 'WP_APP_PASSWORD', 'API_KEY']
     .filter(function (k) { return !get(k); });
   if (missing.length) throw new Error('Missing script propert' + (missing.length > 1 ? 'ies: ' : 'y: ') + missing.join(', '));
 
@@ -84,9 +88,7 @@ function config_() {
     throw new Error('POST is ON, which is allowed only with GROUP ' + LIVE_GROUP + ' and WP_URL https://' +
       LIVE_SITE + '. For testing use POST = DRAFT or OFF.');
   }
-  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(get('WEBAPP_URL'))) {
-    throw new Error('WEBAPP_URL must be the web app\'s https://script.google.com/…/exec address');
-  }
+  if (get('API_KEY').length < 24) throw new Error('API_KEY must be at least 24 characters');
 
   config_cache_ = {
     group: group,
@@ -94,7 +96,8 @@ function config_() {
     post: post === 'ON' ? 'publish' : post === 'DRAFT' ? 'draft' : 'off',
     wpUrl: wpUrl,
     auth: 'Basic ' + Utilities.base64Encode(get('WP_USER') + ':' + get('WP_APP_PASSWORD')),
-    webapp: get('WEBAPP_URL')
+    confirmUrl: wpUrl + '/news-confirm/',
+    apiKey: get('API_KEY')
   };
   return config_cache_;
 }
@@ -220,7 +223,8 @@ function testSetup() {
   console.log('May submit: ' + allowedSenders_(cfg).join(', '));
   var sendAs = (Gmail.Users.Settings.SendAs.list('me').sendAs || []).map(function (s) { return s.sendAsEmail.toLowerCase(); });
   console.log(SUBMIT + (sendAs.indexOf(SUBMIT) >= 0 ? ' is' : ' is NOT') + ' under Send mail as');
-  console.log('Web app: ' + cfg.webapp);
+  console.log('Buttons link to: ' + cfg.confirmUrl);
+  console.log('Web app (for MFM_NEWS_WEBAPP in wp-config.php): ' + ScriptApp.getService().getUrl());
   var u = wp_(cfg, 'get', '/wp/v2/users/me?context=edit');
   console.log('WordPress: ' + u.username + ' (' + (u.roles || []).join(', ') + '), News category id ' + categoryId_(cfg));
   console.log('Log: ' + log_().getParent().getUrl());
@@ -280,10 +284,10 @@ function sendReview_(cfg, rec) {
 /* -------------------------------------------------------------- decisions */
 
 /**
- * Called from the confirmation page. Returns {ok, message, link}; a "%LINK%"
+ * Approves or rejects a message (asked for by the website). Returns {ok, message, link}; a "%LINK%"
  * in message marks where the page puts the link.
  */
-function decide(id, action, r, s) {
+function decide_(id, action, r, s) {
   if (['approve', 'reject'].indexOf(action) < 0 || !id || !r || s !== sign_(id, action, r)) {
     return { ok: false, message: 'This link is not valid. Please close this page.' };
   }
@@ -353,37 +357,61 @@ function already_(rec) {
 
 /* ------------------------------------------------------------- web pages */
 
+/**
+ * The web app. With api=1 and the right key (from the website, server to
+ * server) it answers in JSON: op=info describes a message for the Confirm
+ * News Email page, op=decide approves or rejects it. Anything else (an old
+ * link straight to this script) gets a pointer to the website's page.
+ */
 function doGet(e) {
   var p = (e && e.parameter) || {};
-  var view = { state: 'done', ok: false, message: 'This link is not valid. Please close this page.' };
-  if (['approve', 'reject'].indexOf(p.a) >= 0 && p.id && p.r && p.s === sign_(p.id, p.a, p.r)) {
-    var cfg = configOrReport_();
-    var rec = cfg && loadRecord_(p.id);
-    if (!cfg) {
-      view.message = SETUP_MSG;
-    } else if (!rec) {
-      view.message = 'This message is no longer waiting for approval. Please close this page.';
-    } else if (rec.status !== 'pending') {
-      view = { state: 'done', ok: true, message: already_(rec) };
-    } else {
-      var w = words_(cfg);
-      view = {
-        state: 'ask', action: p.a, id: p.id, r: p.r, s: p.s,
-        subject: rec.subject, from: rec.name ? rec.name + ' <' + rec.from + '>' : rec.from,
-        received: when_(rec.received),
-        before: p.a === 'approve' ? 'Select confirm to send ' : 'Select confirm to discard ',
-        after: p.a === 'approve' ? ' to ' + w.group + w.toPost + '. Otherwise select cancel.' : '. Otherwise select cancel.'
-      };
-    }
-  }
-  var t = HtmlService.createTemplateFromFile('Confirm');
-  t.view = view;
-  t.logo = LOGO;
-  return t.evaluate().setTitle('Confirm News Email').addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  if (p.api) return json_(api_(p));
+  var site = '';
+  try { site = config_().confirmUrl; } catch (err) { site = ''; }
+  var qs = ['a', 'id', 'r', 's'].map(function (k) { return k + '=' + encodeURIComponent(p[k] || ''); }).join('&');
+  var html = '<p style="font:18px Arial,sans-serif;margin:2em">' +
+    (site ? 'This page has moved. <a target="_top" href="' + esc_(site + '?' + qs) + '">Open Confirm News Email</a>.'
+      : 'Please use the buttons in your email.') + '</p>';
+  return HtmlService.createHtmlOutput(html).setTitle('Confirm News Email');
+}
+
+function api_(p) {
+  var key = PropertiesService.getScriptProperties().getProperty('API_KEY') || '';
+  if (!key || !safeEqual_(String(p.key || ''), key)) return { ok: false, message: 'Not allowed.' };
+  if (p.op === 'decide') return decide_(p.id, p.a, p.r, p.s);
+  if (p.op !== 'info') return { ok: false, message: 'Unknown request.' };
+
+  var bad = { state: 'done', ok: false, message: 'This link is not valid. Please close this page.' };
+  if (['approve', 'reject'].indexOf(p.a) < 0 || !p.id || !p.r || p.s !== sign_(p.id, p.a, p.r)) return bad;
+  var cfg = configOrReport_();
+  if (!cfg) return { state: 'done', ok: false, message: SETUP_MSG };
+  var rec = loadRecord_(p.id);
+  if (!rec) return { state: 'done', ok: false, message: 'This message is no longer waiting for approval. Please close this page.' };
+  if (rec.status !== 'pending') return { state: 'done', ok: true, message: already_(rec) };
+  var w = words_(cfg);
+  return {
+    state: 'ask', ok: true,
+    subject: rec.subject,
+    from: rec.name ? rec.name + ' <' + rec.from + '>' : rec.from,
+    received: when_(rec.received),
+    before: p.a === 'approve' ? 'Select confirm to send ' : 'Select confirm to discard ',
+    after: p.a === 'approve' ? ' to ' + w.group + w.toPost + '. Otherwise select cancel.' : '. Otherwise select cancel.'
+  };
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function safeEqual_(a, b) {
+  if (a.length !== b.length) return false;
+  var d = 0;
+  for (var i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
 }
 
 function link_(cfg, rec, action, to) {
-  return cfg.webapp + '?a=' + action + '&id=' + encodeURIComponent(rec.id) + '&r=' + encodeURIComponent(to) +
+  return cfg.confirmUrl + '?a=' + action + '&id=' + encodeURIComponent(rec.id) + '&r=' + encodeURIComponent(to) +
     '&s=' + sign_(rec.id, action, to);
 }
 
