@@ -22,6 +22,9 @@ class MFM_Docs_Cache {
 		'application/vnd.oasis.opendocument.text'                                   => 'odt',
 	];
 
+	/** Seconds a request waits for another build to finish before giving up. */
+	const LOCK_WAIT = 20;
+
 	public static function dir(): string {
 		return rtrim( MFM_DOCS_CACHE_DIR, '/' );
 	}
@@ -66,9 +69,14 @@ class MFM_Docs_Cache {
 		}
 
 		// One build at a time (Drive downloads and LibreOffice): a second
-		// request for the same file waits, then finds it done.
+		// request for the same file waits, then finds it done. It waits at
+		// most LOCK_WAIT seconds, then gives up (the visitor gets "being
+		// prepared, try again"), so a slow build can't tie up every PHP worker.
 		$lock = fopen( self::dir() . '/.build.lock', 'c' );
-		flock( $lock, LOCK_EX );
+		if ( ! self::lock( $lock ) ) {
+			fclose( $lock );
+			throw new RuntimeException( 'Waited ' . self::LOCK_WAIT . 's for another document to be prepared' );
+		}
 		try {
 			clearstatcache( true, $path );
 			if ( is_file( $path ) && filesize( $path ) > 0 ) {
@@ -85,6 +93,18 @@ class MFM_Docs_Cache {
 			fclose( $lock );
 			@unlink( $path . '.part' );
 		}
+	}
+
+	/** Take the build lock, waiting at most LOCK_WAIT seconds. */
+	private static function lock( $fh ): bool {
+		$until = microtime( true ) + self::LOCK_WAIT;
+		do {
+			if ( flock( $fh, LOCK_EX | LOCK_NB ) ) {
+				return true;
+			}
+			usleep( 250000 );
+		} while ( microtime( true ) < $until );
+		return false;
 	}
 
 	private static function build( string $id, string $fmt, string $dest ): void {

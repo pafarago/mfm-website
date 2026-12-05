@@ -18,6 +18,7 @@ class MFM_Docs_Front {
 		add_action( 'parse_request', [ __CLASS__, 'route' ] );
 		add_filter( 'pre_handle_404', fn( $handled ) => self::$page ? true : $handled );
 		add_filter( 'template_include', [ __CLASS__, 'template' ], 99 );
+		add_filter( 'robots_txt', [ __CLASS__, 'robots' ], 10, 2 );
 		add_filter( 'document_title_parts', [ __CLASS__, 'title' ] );
 		add_filter( 'body_class', fn( $c ) => self::$page ? array_merge( $c, [ 'mfm-docs-page' ] ) : $c );
 		add_action( 'wp_enqueue_scripts', function () {
@@ -81,6 +82,24 @@ class MFM_Docs_Front {
 			}
 		}
 		return $parts;
+	}
+
+	/**
+	 * Ask crawlers not to fetch the document files themselves (/docs/file/…).
+	 * Folder pages stay crawlable. Search and AI crawlers were downloading
+	 * every PDF over and over, and each download is real work for the server.
+	 * Added to WordPress's own User-agent: * group, so there's only one.
+	 */
+	public static function robots( string $output, $public ): string {
+		if ( ! $public ) {
+			return $output; // "Discourage search engines" is on: WordPress already disallows everything
+		}
+		$rule = 'Disallow: ' . wp_parse_url( home_url( '/docs/file/' ), PHP_URL_PATH ) . "\n";
+		$anchor = "Allow: /wp-admin/admin-ajax.php\n";
+		if ( str_contains( $output, $anchor ) ) {
+			return str_replace( $anchor, $anchor . $rule, $output );
+		}
+		return rtrim( $output ) . "\n\nUser-agent: *\n" . $rule;
 	}
 
 	/* -------------------------------------------------------- old links */
@@ -210,8 +229,12 @@ class MFM_Docs_Front {
 		) );
 		header( 'Accept-Ranges: bytes' );
 
-		// Let Apache send the file if mod_xsendfile is installed.
-		if ( function_exists( 'apache_get_modules' ) && in_array( 'mod_xsendfile', apache_get_modules(), true ) ) {
+		// Let Apache send the file (and handle Range requests and slow clients)
+		// so the PHP worker is free at once. Needs mod_xsendfile with
+		// "XSendFile On" and "XSendFilePath <cache dir>" in the vhost, switched
+		// on by MFM_DOCS_XSENDFILE in wp-config.php. apache_get_modules() can't
+		// detect it: that function exists only under mod_php, not PHP-FPM.
+		if ( defined( 'MFM_DOCS_XSENDFILE' ) && MFM_DOCS_XSENDFILE ) {
 			header( 'X-Sendfile: ' . $path );
 			exit;
 		}
