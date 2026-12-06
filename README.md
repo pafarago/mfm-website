@@ -16,6 +16,7 @@ deploy/
   rollback.sh            switch back to an earlier release
   server-setup.sh        one-time droplet setup (safe to re-run)
   deploy.conf.example    settings, copied to /srv/mfm/deploy.conf
+  backup/                nightly restic backup of the droplet (see Backups)
 ```
 
 Only folders in this repo are managed. Everything else in `wp-content`
@@ -111,6 +112,83 @@ commit, or `git revert`, and push.
 | `/srv/mfm/deploy.conf` | settings |
 | `/srv/mfm/deploy.log` | deploy and rollback history |
 | `/var/cache/mfm-docs` | document cache used by mfm-docs (www-data only) |
+| `/etc/mfm-backup/` | backup settings, restic password, rclone config, service account key (root only) |
+| `/usr/local/sbin/mfm-backup` | the backup script (installed from `deploy/backup/`) |
+| `/var/backups/mfm-db/wordpress.sql` | last night's database dump (root only) |
+
+## Backups
+
+Every night around 03:40 a systemd timer runs `mfm-backup` as root. It dumps
+the WordPress database (credentials read from `wp-config.php`) and makes a
+restic snapshot of:
+
+- `/var/www/midlothianfriends` (WordPress, uploads, `wp-config.php`, `.htaccess`)
+- `/srv/mfm` (bare repo, releases, `deploy.conf`)
+- `/etc` (Apache, PHP-FPM, sudoers.d, Let's Encrypt, cron, the backup settings)
+- `/var/opt/GoogleAPI`, `/home/peter`, `/root` and the database dump
+
+The repository is the `restic` folder in the **website-backup** Shared Drive.
+rclone signs in as the `website-backup@mfm-website-472810` service account,
+which is a Content manager of that drive and of nothing else. Its key is
+root-only, unlike the mfm-docs/mfm-mail key that WordPress can read, so a
+break-in to WordPress cannot reach the backups. Everything is encrypted with
+the restic password; **the only copies of that password are
+`/etc/mfm-backup/restic-password` and 1Password.**
+
+On Sundays the script also forgets old snapshots (keeps 7 daily, 4 weekly,
+6 monthly), prunes, re-reads 5% of the stored data to verify it, and sends a
+summary to ntfy. Any failure sends a high-priority ntfy alert naming the step
+that failed. DigitalOcean's own daily droplet backups continue as before.
+
+### Install or update
+
+After pushing (so the files are in `/srv/mfm/current`), on the droplet:
+
+```bash
+sudo bash /srv/mfm/current/deploy/backup/install.sh
+```
+
+The first time it creates the rclone config, generates the restic password
+(save it in 1Password when it pauses), asks for the ntfy topic, initialises
+the repository, enables the timer and sends a test alert. Re-running it later
+only reinstalls the script and timer; it never replaces the password or
+settings. Settings live in `/etc/mfm-backup/backup.conf`.
+
+### Everyday commands (on the droplet)
+
+| Task | Command |
+|---|---|
+| Run a backup now | `sudo systemctl start mfm-backup.service` |
+| Last run's log | `journalctl -u mfm-backup -n 50 --no-pager` |
+| Next scheduled run | `systemctl list-timers mfm-backup.timer` |
+| Prune + check now | `sudo mfm-backup maintain` |
+| Test the ntfy alert | `sudo mfm-backup test-notify` |
+| Use restic directly | `sudo bash -c 'set -a; . /etc/mfm-backup/backup.conf; restic snapshots'` |
+
+### Restoring
+
+Restore into a scratch folder first, look, then copy what you need into place.
+
+```bash
+sudo bash -c 'set -a; . /etc/mfm-backup/backup.conf
+  restic snapshots
+  restic restore latest --target /tmp/restore \
+      --include /var/backups/mfm-db --include /var/www/midlothianfriends/wp-content/uploads'
+```
+
+- **One file or folder:** add `--include <path>`; use a snapshot ID instead of
+  `latest` for an older day. `restic ls latest | grep name` finds things.
+- **The database:** `/tmp/restore/var/backups/mfm-db/wordpress.sql`. Load it with
+  `sudo mysql <db name> < wordpress.sql` after taking a fresh dump of the
+  current one, or into a scratch database to pick out a few rows.
+- **Theme and plugin code** is in git; push again rather than restoring it.
+- **A new droplet:** install restic 0.20 and rclone, recreate
+  `/etc/mfm-backup/` (service account key from Google Cloud, restic password
+  from 1Password, then `install.sh`), and restore `/etc`, `/srv/mfm`,
+  `/var/www` and the database from the latest snapshot.
+
+Test a restore now and then; a backup you have never restored from is a hope,
+not a backup.
 
 ## Email (mfm-mail)
 

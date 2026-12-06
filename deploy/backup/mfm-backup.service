@@ -1,0 +1,11 @@
+[Unit]
+Description=MFM droplet backup (restic to the website-backup Shared Drive)
+Wants=network-online.target
+After=network-online.target mysql.service mariadb.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/mfm-backup
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h

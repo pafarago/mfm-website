@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly MFM droplet backup
+
+[Timer]
+OnCalendar=*-*-* 03:40
+RandomizedDelaySec=10m
+# If the droplet was off at 03:40, run soon after it starts.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
