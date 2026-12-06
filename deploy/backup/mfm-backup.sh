@@ -71,8 +71,8 @@ trap on_error ERR
 log() { echo "[$(date '+%F %T')] $*"; }
 
 wp_get() {   # wp_get <constant> — read a value from wp-config.php
-    runuser -u www-data -- wp --path="$WEB_ROOT" --skip-plugins --skip-themes \
-        config get "$1"
+    runuser -u www-data -- env HOME=/var/www wp --path="$WEB_ROOT" \
+        --skip-plugins --skip-themes config get "$1"
 }
 
 dump_db() {

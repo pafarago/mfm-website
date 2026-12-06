@@ -6,6 +6,10 @@ After=network-online.target mysql.service mariadb.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/mfm-backup
+# systemd services start with no HOME; restic and rclone need one.
+Environment=HOME=/root
+CacheDirectory=mfm-backup
+Environment=RESTIC_CACHE_DIR=/var/cache/mfm-backup
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=3h
