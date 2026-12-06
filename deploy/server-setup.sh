@@ -2,8 +2,8 @@
 # One-time (and safe to re-run) setup on the droplet. Run as your normal
 # login user (e.g. peter); it uses sudo only where it must.
 #
-#   scp -r deploy peter@midlothianfriends.freeddns.org:~/mfm-deploy
-#   ssh peter@midlothianfriends.freeddns.org 'bash ~/mfm-deploy/server-setup.sh'
+#   scp -r deploy peter@midlothianfriends.org:~/mfm-deploy
+#   ssh peter@midlothianfriends.org 'bash ~/mfm-deploy/server-setup.sh'
 #
 # Re-run it whenever deploy/hooks/pre-receive or rollback.sh changes.
 
@@ -86,6 +86,6 @@ Allow the reload without a password:
 
 Then, on your WSL machine:
 
-  git remote add droplet $ME@midlothianfriends.freeddns.org:$BASE/repo.git
+  git remote add droplet $ME@midlothianfriends.org:$BASE/repo.git
   git push droplet main
 EOF

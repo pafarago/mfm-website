@@ -1,6 +1,6 @@
 # Midlothian Friends Meeting website
 
-WordPress theme and plugins for <https://midlothianfriends.freeddns.org>.
+WordPress theme and plugins for <https://midlothianfriends.org>.
 The folders mirror the server's `wp-content`, so a path here is the same path there.
 
 ```
@@ -61,8 +61,8 @@ writes outside `site/`.
 On the droplet (once; re-run after changing anything in `deploy/`):
 
 ```bash
-scp -r deploy peter@midlothianfriends.freeddns.org:~/mfm-deploy
-ssh peter@midlothianfriends.freeddns.org 'bash ~/mfm-deploy/server-setup.sh'
+scp -r deploy peter@midlothianfriends.org:~/mfm-deploy
+ssh peter@midlothianfriends.org 'bash ~/mfm-deploy/server-setup.sh'
 ```
 
 Then follow the "Remaining manual step" it prints (a sudoers line so the
@@ -72,7 +72,7 @@ On WSL:
 
 ```bash
 git remote add origin  git@github.com:pafarago/mfm-website.git
-git remote add droplet peter@midlothianfriends.freeddns.org:/srv/mfm/repo.git
+git remote add droplet peter@midlothianfriends.org:/srv/mfm/repo.git
 git push -u origin main
 git push droplet main
 ```
@@ -81,7 +81,7 @@ To push to both with one command, make the droplet the first push URL so
 a rejected deploy stops before GitHub is updated:
 
 ```bash
-git remote set-url --add --push origin peter@midlothianfriends.freeddns.org:/srv/mfm/repo.git
+git remote set-url --add --push origin peter@midlothianfriends.org:/srv/mfm/repo.git
 git remote set-url --add --push origin git@github.com:pafarago/mfm-website.git
 git push origin main
 ```
@@ -118,14 +118,19 @@ commit, or `git revert`, and push.
 
 ## Backups
 
-Every night around 03:40 a systemd timer runs `mfm-backup` as root. It dumps
+Every night at 03:40 UTC (about 10:40 PM Eastern) a systemd timer runs
+`mfm-backup` as root. It dumps
 the WordPress database (credentials read from `wp-config.php`) and makes a
 restic snapshot of:
 
 - `/var/www/midlothianfriends` (WordPress, uploads, `wp-config.php`, `.htaccess`)
 - `/srv/mfm` (bare repo, releases, `deploy.conf`)
 - `/etc` (Apache, PHP-FPM, sudoers.d, Let's Encrypt, cron, the backup settings)
-- `/var/opt/GoogleAPI`, `/home/peter`, `/root` and the database dump
+- `/var/opt/GoogleAPI`, `/home/peter`, `/root`
+- `/var/spool/cron` (user crontabs, e.g. the wp-cron line)
+- `/var/backups/mfm-db`: the database dump, plus `inventory/` (OS, PHP,
+  MariaDB and tool versions, `apt-mark showmanual`, `dpkg --get-selections`,
+  `snap list`, `php -m`, what is in `/usr/local/bin`), refreshed every night
 
 The repository is the `restic` folder in the **website-backup** Shared Drive.
 rclone signs in as the `website-backup@mfm-website-472810` service account,
@@ -179,13 +184,48 @@ sudo bash -c 'set -a; . /etc/mfm-backup/backup.conf
 - **One file or folder:** add `--include <path>`; use a snapshot ID instead of
   `latest` for an older day. `restic ls latest | grep name` finds things.
 - **The database:** `/tmp/restore/var/backups/mfm-db/wordpress.sql`. Load it with
-  `sudo mysql <db name> < wordpress.sql` after taking a fresh dump of the
-  current one, or into a scratch database to pick out a few rows.
+  `sudo mariadb <db name> < wordpress.sql` after taking a fresh dump of the
+  current one, or into a scratch database to pick out a few rows. The dump
+  is from MariaDB 11; its first line is understood only by MariaDB 11
+  clients, not MySQL.
 - **Theme and plugin code** is in git; push again rather than restoring it.
-- **A new droplet:** install restic 0.20 and rclone, recreate
-  `/etc/mfm-backup/` (service account key from Google Cloud, restic password
-  from 1Password, then `install.sh`), and restore `/etc`, `/srv/mfm`,
-  `/var/www` and the database from the latest snapshot.
+
+### Rebuilding on a new droplet
+
+Only when DigitalOcean's own image backups can't help (e.g. the account is
+lost). You need the restic password (1Password) and a Google login with
+access to the **website-backup** Shared Drive (admin@ is its Manager).
+
+1. **Get at the backups.** On WSL, add an rclone remote `website-backup`
+   (type `drive`, signed in as admin@, Shared Drive website-backup), then
+   `RESTIC_REPOSITORY=rclone:website-backup:restic restic restore latest
+   --target ~/rebuild --include /var/backups/mfm-db`. Read
+   `~/rebuild/var/backups/mfm-db/inventory/` for exactly what was installed.
+2. **New droplet.** The Ubuntu release in `inventory/versions.txt`; add your
+   WSL SSH key; create user `peter` with sudo. If DNS points at a Reserved
+   IP, move it to the new droplet; otherwise note the new IP.
+3. **Packages.** Install what `inventory/apt-manual.txt` lists (at least
+   Apache, php8.5-fpm with the modules in `php-modules.txt`, MariaDB 11,
+   LibreOffice, rclone, acl, git), certbot from `snap-list.txt`, and
+   composer, wp-cli and restic 0.20 into `/usr/local/bin`
+   (`usr-local.txt`).
+4. **Restore the rest.** Copy the restic password and a fresh key for the
+   `website-backup@` service account (Google Cloud, IAM & Admin, Service
+   Accounts, Keys) to the droplet, run `install.sh` from this repo (it sets
+   up `/etc/mfm-backup`; answer the ntfy prompt), then
+   `restic restore latest --target /tmp/rebuild` and copy back, with
+   `sudo cp -a`: `/etc/apache2`, `/etc/php`, `/etc/letsencrypt`,
+   `/etc/sudoers.d`, `/srv/mfm`, `/var/www/midlothianfriends`,
+   `/var/opt/GoogleAPI`, `/home/peter/.ssh`, and peter's crontab from
+   `/var/spool/cron/crontabs/peter` (`crontab` it back in).
+5. **Database.** Create the database and its user with the name and
+   password in `wp-config.php`, then load `wordpress.sql` with `mariadb`.
+6. **Bring it up.** `sudo systemctl restart php8.5-fpm apache2`; check the
+   site; `sudo certbot renew --dry-run`; push once from WSL
+   (`git push droplet main`) to confirm deploys; run a backup
+   (`sudo systemctl start mfm-backup.service`).
+7. **DNS.** If the IP changed, update the A records for midlothianfriends.org
+   and www.
 
 Test a restore now and then; a backup you have never restored from is a hope,
 not a backup.
@@ -226,7 +266,7 @@ Syncing runs from WordPress cron every 5 minutes. WordPress cron only fires
 when someone visits, so add a real cron entry on the droplet (`crontab -e`):
 
 ```
-*/5 * * * * curl -fsS -o /dev/null https://midlothianfriends.freeddns.org/wp-cron.php
+*/5 * * * * curl -fsS -o /dev/null https://midlothianfriends.org/wp-cron.php
 ```
 
 Cached copies live in `/var/cache/mfm-docs` (www-data only, outside the web

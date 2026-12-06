@@ -36,7 +36,8 @@ PATHS=(
     /var/opt/GoogleAPI    # mfm-docs / mfm-mail service account key
     /home/peter
     /root
-    "$DUMP_DIR"
+    /var/spool/cron       # user crontabs (peter's wp-cron line)
+    "$DUMP_DIR"           # database dump + inventory/
 )
 EXCLUDES=(
     "$WEB_ROOT/wp-content/cache"
@@ -108,11 +109,41 @@ dump_db() {
     chmod 600 "$DUMP_DIR/wordpress.sql"
 }
 
+inventory() {
+    # What a rebuild has to reinstall: packages, PHP modules, hand-installed
+    # tools. Written into DUMP_DIR/inventory so every snapshot carries it.
+    # Best effort: a missing tool leaves a note, never fails the backup.
+    STEP="inventory"
+    local dir=$DUMP_DIR/inventory tmp
+    tmp=$(mktemp -d)
+    {
+        echo "# $(date -u '+%F %T UTC') on $(hostname -f)"
+        grep PRETTY_NAME /etc/os-release
+        uname -r
+        php -v 2>&1 | head -1
+        mariadb --version 2>&1 || mysql --version 2>&1
+        apache2ctl -v 2>&1 | head -1
+        printf 'restic: '; restic version 2>&1 | head -1
+        printf 'rclone: '; rclone version 2>&1 | head -1
+        printf 'composer: '; composer --version 2>/dev/null | tail -1
+        printf 'wp-cli: '; runuser -u www-data -- env HOME=/var/www wp --version 2>&1
+    } >"$tmp/versions.txt" 2>&1 || true
+    apt-mark showmanual >"$tmp/apt-manual.txt" 2>&1 || true
+    dpkg --get-selections >"$tmp/dpkg-selections.txt" 2>&1 || true
+    snap list >"$tmp/snap-list.txt" 2>&1 || true
+    php -m >"$tmp/php-modules.txt" 2>&1 || true
+    ls -l /usr/local/bin /usr/local/sbin >"$tmp/usr-local.txt" 2>&1 || true
+    systemctl list-timers --all --no-pager >"$tmp/timers.txt" 2>&1 || true
+    install -d -m 700 "$DUMP_DIR"
+    rm -rf "$dir"; mv "$tmp" "$dir"; chmod 700 "$dir"
+}
+
 backup() {
     STEP="remove stale locks"
     restic unlock -q
 
     dump_db
+    inventory
 
     STEP="restic backup"
     log "Backing up ${PATHS[*]}"
