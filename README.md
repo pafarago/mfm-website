@@ -17,6 +17,8 @@ deploy/
   server-setup.sh        one-time droplet setup (safe to re-run)
   deploy.conf.example    settings, copied to /srv/mfm/deploy.conf
   backup/                nightly restic backup of the droplet (see Backups)
+docs/
+  backup.md              how the droplet backup works, browsing, restoring
 ```
 
 Only folders in this repo are managed. Everything else in `wp-content`
@@ -117,6 +119,9 @@ commit, or `git revert`, and push.
 | `/var/backups/mfm-db/wordpress.sql` | last night's database dump (root only) |
 
 ## Backups
+
+The full guide, including browsing the repository from Google Drive and WSL,
+is [docs/backup.md](docs/backup.md). In short:
 
 Every night at 03:40 UTC (about 10:40 PM Eastern) a systemd timer runs
 `mfm-backup` as root. It dumps
