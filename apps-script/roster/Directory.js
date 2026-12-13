@@ -110,7 +110,7 @@ function memberInfo_(group, email) {
     var m = AdminDirectory.Members.get(group, email);
     return { role: m.role, type: m.type };
   } catch (err) {
-    if (/not found|404/i.test(err.message)) return null;
+    if (/not found|404|missing required field: memberkey/i.test(err.message)) return null;
     throw err;
   }
 }

@@ -921,7 +921,7 @@ function groupMember_(group, email) {
     AdminDirectory.Members.get(group, email);
     return true;
   } catch (err) {
-    if (/not found|404/i.test(err.message)) return false;
+    if (/not found|404|missing required field: memberkey/i.test(err.message)) return false;
     throw err;
   }
 }
@@ -950,7 +950,7 @@ function addMember_(group, email) {
 
 function removeMember_(group, email) {
   try { AdminDirectory.Members.remove(group, email); }
-  catch (err) { if (!/not found|404/i.test(err.message)) throw err; }
+  catch (err) { if (!/not found|404|missing required field: memberkey/i.test(err.message)) throw err; }
 }
 
 /**
