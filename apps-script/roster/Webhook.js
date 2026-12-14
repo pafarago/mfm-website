@@ -54,7 +54,12 @@
  * Script properties (Project Settings -> Script properties):
  *   FROM_EMAIL                 sender address, e.g. records@midlothianfriends.org (a Gmail "Send mail
  *                              as" address of the script owner); otherwise mail comes from the owner
- *   NOTIFY_EMAIL               gets notices: new and restored records, failed group changes, errors
+ *   NOTIFY_EMAIL               optional: also gets a copy of every notice, and the Directory PDF test. Notices
+ *                              (new and restored records, failed group changes, errors) go to admin@'s Inbox
+ *                              in any case: see Alerts.gs (w26). Unset keeps them in admin@ only.
+ *   NOTIFY_EVERY_SAVE          ON: a notice for every Friendly Contacts save, naming what changed (no personal
+ *                              data). Anything else, or unset: notices only for new and restored records and
+ *                              directory requests (w26)
  *   NEWS_GROUP                 newsletter group; the News question appears once this is set
  *   DIRECTORY_GROUP            the directory group           } the Directory question appears only
  *   DIRECTORY_PENDING_GROUP    requests awaiting approval    } when BOTH are set
@@ -63,8 +68,8 @@
  *   LINK_PAGE_URL              the member page address put in link emails, e.g.
  *                              https://midlothianfriends.org/update/  (no link emails without it)
  *   PREVIEW_ADMIN              optional: who may use the preview, default admin@midlothianfriends.org
- *   LOGO_URL                   optional: the logo shown in the emails, default
- *                              https://midlothianfriends.freeddns.org/logo.png (embedded in each email)
+ *   LOGO_URL                   optional: the logo shown in the emails (embedded in each email); unset, the
+ *                              first of midlothianfriends.org/logo.png and the old freeddns address that works
  *   DIRECTORY_ON, DIRECTORY_TESTERS, WEBSITE_HOME_URL   see Directory.gs (w25)
  *   CODES_PER_EMAIL_PER_HOUR   optional, default 10 (codes and links together)
  *   CODES_PER_HOUR_TOTAL       optional, default 100
@@ -681,8 +686,13 @@ function memberSave_(req) {
       if (newTerms) audit_('Terms accepted', saved.id, email, by, 'Agreed to the directory terms of use');
     }
     return { saved: saved, created: !before, restored: restoring,
-             consent: newConsent || oldConsent };
+             consent: newConsent || oldConsent,
+             before: before, oldConsent: oldConsent, newTerms: newTerms };   // for the save notice (w26)
   });
+
+  // With NOTIFY_EVERY_SAVE on, note each choice's state before it is applied, for the notice (w26).
+  var everySave = notifyEverySave_();
+  var choicesBefore = everySave ? choiceStates_(active, email) : null;
 
   // The Yes/No choices (outside the roster lock; groups are a separate system).
   // A failure here doesn't undo the roster save; the person is told and the committee notified.
@@ -706,7 +716,19 @@ function memberSave_(req) {
     }
   });
 
-  if (result.created || result.restored || outcome.directory === 'requested') {
+  if (everySave) {
+    // One notice per save, naming what changed but no personal data; it replaces the notice below (w26).
+    var who = (result.saved.first + ' ' + result.saved.last).trim();
+    var lines = saveChanges_(result, choicesBefore, outcome, active);
+    var kind = result.created ? 'New registration: ' : result.restored ? 'Record restored: '
+             : outcome.directory === 'requested' ? 'Directory request: ' : 'Saved: ';
+    notify_('[MFM Roster] ' + kind + who,
+      who + ' (' + email + ') saved Friendly Contacts.\n\n' +
+      (lines.length ? lines.join('\n') : 'No changes: confirmed as is.') +
+      (outcome.directory === 'requested' ? '\n\nThe directory request is in ' + ch_(active, 'directory').pendingGroup +
+        ', waiting for review.' + (reviewPageUrl_() ? ' Review it at ' + reviewPageUrl_() : '') : '') +
+      '\n\nDetails are in the roster and the audit log.');
+  } else if (result.created || result.restored || outcome.directory === 'requested') {
     var name = (result.saved.first + ' ' + result.saved.last).trim();
     var subject = result.created ? 'New registration: ' : result.restored ? 'Record restored: ' : 'Directory request: ';
     notify_('[MFM Roster] ' + subject + name,
@@ -738,6 +760,65 @@ function memberSave_(req) {
     // w25: may they go Home (to the Directory) from the Saved screen?
     access: outcome.directory === 'out' || outcome.directory === 'requested' ? false : directoryAccess_(email)
   };
+}
+
+// ---------------------------------------------------------------- save notice (w26)
+
+/** NOTIFY_EVERY_SAVE is ON: every Friendly Contacts save gets a notice. */
+function notifyEverySave_() {
+  return (PropertiesService.getScriptProperties().getProperty('NOTIFY_EVERY_SAVE') || '').trim().toUpperCase() === 'ON';
+}
+
+/** Each choice's current state: 'in', 'pending' or 'out' (undefined if it couldn't be read). */
+function choiceStates_(active, email) {
+  var s = {};
+  active.forEach(function (ch) {
+    try { s[ch.key] = ch.pending ? choiceStatus_(ch, email) : (groupMember_(ch.group, email) ? 'in' : 'out'); }
+    catch (e) { s[ch.key] = undefined; }
+  });
+  return s;
+}
+
+/** A choice state or outcome as Yes / Pending / No; FAILED for a failed change, ? if unknown. */
+function choiceWord_(v) {
+  if (v === null) return 'FAILED';
+  if (v === undefined) return '?';
+  if (v === 'in' || v === 'subscribed' || v === 'listed') return 'Yes';
+  if (v === 'pending' || v === 'requested') return 'Pending';
+  return 'No';
+}
+
+/**
+ * What a save changed, one line each, without the data itself: "Phone: updated", "Address: added",
+ * "Directory: Yes → No". Address lines, city, state and ZIP count as one Address.
+ */
+function saveChanges_(result, choicesBefore, outcome, active) {
+  var lines = [];
+  if (result.created) lines.push('New record created.');
+  if (result.restored) lines.push('Archived record restored.');
+  var before = result.before, after = result.saved;
+  if (before && after) {
+    var groups = [['Name', ['first', 'last']], ['Email', ['email']], ['Phone', ['phone']],
+                  ['Address', ['address1', 'address2', 'city', 'state', 'zip']]];
+    groups.forEach(function (g) {
+      var a = g[1].map(function (f) { return String(before[f] || ''); });
+      var b = g[1].map(function (f) { return String(after[f] || ''); });
+      if (a.join('\u0001') === b.join('\u0001')) return;
+      var hadAny = a.some(Boolean), hasAny = b.some(Boolean);
+      lines.push(g[0] + ': ' + (!hadAny ? 'added' : !hasAny ? 'deleted' : 'updated'));
+    });
+  }
+  var oc = result.oldConsent || {}, nc = result.consent || {};
+  ['phone', 'address'].forEach(function (k) {
+    if (!result.created && nc[k] !== oc[k]) lines.push(CONSENT_COLS[k] + ': ' + yn_(oc[k]) + ' → ' + yn_(nc[k]));
+  });
+  if (result.newTerms) lines.push('Agreed to the directory terms of use.');
+  active.forEach(function (ch) {
+    var was = choiceWord_(choicesBefore ? choicesBefore[ch.key] : undefined), now = choiceWord_(outcome[ch.key]);
+    var label = ch.key.charAt(0).toUpperCase() + ch.key.slice(1);
+    if (was !== now || now === 'FAILED') lines.push(label + ': ' + (result.created ? now : was + ' → ' + now));
+  });
+  return lines;
 }
 
 function yn_(b) { return b ? 'Yes' : 'No'; }
@@ -1405,12 +1486,9 @@ function senderName_(from) {
   return name;
 }
 
+/** Notices go to admin@'s Inbox through alert_ (Alerts.gs), plus ALERT_FORWARD_TO if set (w26). */
 function notify_(subject, body) {
-  try {
-    MailApp.sendEmail({ to: notifyEmail_(), subject: subject, body: body, name: senderName_('') });
-  } catch (err) {
-    console.error('Could not send notice: ' + err.message);
-  }
+  alert_(subject, body);
 }
 
 function notifyEmail_() {

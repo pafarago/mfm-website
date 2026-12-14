@@ -628,10 +628,7 @@ function normalizePhone_(p) {
   return '(' + d.slice(0, 3) + ') ' + d.slice(3, 6) + '-' + d.slice(6);
 }
 
+/** Roster Editor alerts go to admin@'s Inbox through alert_ (Alerts.gs): mailing admin@ from admin@ lands only in Sent. */
 function notifyAdmin_(subject, body) {
-  try {
-    MailApp.sendEmail(Session.getEffectiveUser().getEmail(), subject, body);
-  } catch (err) {
-    console.error('Could not email admin: ' + err.message);
-  }
+  alert_(subject, body);
 }
