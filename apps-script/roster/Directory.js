@@ -118,8 +118,8 @@ function memberInfo_(group, email) {
 function listedRole_(info) { return isPerson_(info) && DIRECTORY_ROLES.indexOf(info.role) !== -1; }
 
 /**
- * The people in a group, keyed by mailbox (emailKey_): {key: {email, role}}, so jane.v.roberson@gmail.com
- * in a group is found for a roster record of janevroberson@gmail.com. Pass roles to keep only those.
+ * The people in a group, keyed by mailbox (emailKey_): {key: {email, role}}, so pat.q.friend@gmail.com
+ * in a group is found for a roster record of patqfriend@gmail.com. Pass roles to keep only those.
  */
 function peopleIn_(group, roles) {
   var out = {};

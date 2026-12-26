@@ -96,7 +96,7 @@ function emailKey_(email) {
 
 /**
  * Run from the editor: lists roster records whose addresses reach the same mailbox under emailKey_
- * (for example jane.v.roberson@gmail.com and janevroberson@gmail.com), so they can be merged by hand.
+ * (for example pat.q.friend@gmail.com and patqfriend@gmail.com), so they can be merged by hand.
  */
 function findEquivalentEmails() {
   var data = rosterSheet_().getDataRange().getValues();

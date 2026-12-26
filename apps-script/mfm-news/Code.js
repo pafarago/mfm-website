@@ -40,7 +40,7 @@
  *   testAlert        puts a test alert in admin@'s Inbox
  */
 
-var VERSION = '2026-12-26';
+var VERSION = '2026-12-26b';
 
 var DOMAIN = 'midlothianfriends.org';
 var LIVE_SITE = 'midlothianfriends.org';
@@ -290,14 +290,14 @@ function handle_(cfg, id, routes, finish, about) {
   if (h['auto-submitted'] && h['auto-submitted'].toLowerCase() !== 'no') return skip('automatic');
   if (/^(bulk|junk|list|auto_reply)$/i.test((h['precedence'] || '').trim())) return skip('automatic');
   if (!from) return skip('unclear From line');
-  if (cfg.own.indexOf(from) >= 0) {
+  if (has_(cfg.own, from)) {
     skip('sent from admin@ or an alias');
     alert_('not sent: ' + rec.subject,
       'This message was not sent, because messages from admin@ and its aliases are never sent on. Please send it from your ' +
       'personal address.\n\n' + details_(rec, routes[0], id));
     return;
   }
-  var isEditor = cfg.routes.some(function (r) { return managersOf_(r.group).indexOf(from) >= 0; });
+  var isEditor = cfg.routes.some(function (r) { return has_(managersOf_(r.group), from); });
   if (!isEditor) return skip('not an owner or manager of any group in ROUTES');
   if (!genuine_(m.payload, from)) {
     skip('failed sender check');
@@ -324,7 +324,7 @@ function handle_(cfg, id, routes, finish, about) {
       '. Please send it to one of them at a time.');
   }
   var route = routes[0];
-  if (managersOf_(route.group).indexOf(from) < 0) {
+  if (!has_(managersOf_(route.group), from)) {
     return refuse('Only owners and managers of ' + route.group + ' can send to it, and ' + from + ' isn\'t one of them.');
   }
 
@@ -783,6 +783,32 @@ function managersOf_(group) {
   } while (token);
   managers_cache_[group] = out;
   return out;
+}
+
+/** Whether a list of addresses holds this mailbox, however the address is written. */
+function has_(list, email) {
+  var key = emailKey_(email);
+  return list.some(function (a) { return emailKey_(a) === key; });
+}
+
+/**
+ * The mailbox an address delivers to, for comparing addresses. The same rules
+ * as emailKey_ in the roster project (Code.js there); keep the two alike:
+ *   gmail.com, googlemail.com: dots and anything after "+" are ignored
+ *   Outlook, Hotmail, Live, MSN, iCloud, Me, Mac: anything after "+" is ignored; dots count
+ *   every other domain, the Meeting's own included: exact (ignoring capitals)
+ */
+var PLUS_TAG_DOMAINS = ['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com',
+  'icloud.com', 'me.com', 'mac.com'];
+function emailKey_(email) {
+  var e = String(email || '').trim().toLowerCase();
+  var at = e.lastIndexOf('@');
+  if (at < 1) return e;
+  var local = e.slice(0, at), domain = e.slice(at + 1);
+  if (domain === 'googlemail.com') domain = 'gmail.com';
+  if (PLUS_TAG_DOMAINS.indexOf(domain) !== -1) local = local.split('+')[0];
+  if (domain === 'gmail.com') local = local.replace(/\./g, '');
+  return local + '@' + domain;
 }
 
 function listMessages_(q) {

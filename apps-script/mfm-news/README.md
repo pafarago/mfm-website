@@ -51,7 +51,8 @@ deployment for sending mail.
 ## How it behaves
 
 - **Who may send:** owners and managers of that group, from the address that
-  is in the group. Gmail must also have confirmed the sender (DMARC, or DKIM
+  is in the group. Dots and "+something" in Gmail addresses don't matter, as
+  in the roster project. Gmail must also have confirmed the sender (DMARC, or DKIM
   or SPF for domains without it), so a forged From line isn't enough.
 - **Never sent on:** mail from admin@ and its aliases (admin@ gets an alert),
   automatic mail, and mail from anyone else (ignored).

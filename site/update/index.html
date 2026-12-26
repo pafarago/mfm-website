@@ -1240,7 +1240,7 @@
 
   // ---- search: from the beginning of each word, as contact lists do ------------------------------------
   // Names split at spaces, hyphens and apostrophes ("Advocate-Ross" is two words); email addresses split at
-  // @ . - _ + ("sarabrod@msn.com" is sarabrod, msn, com). Each word typed must begin some word of the entry:
+  // @ . - _ + ("patfriend@example.org" is patfriend, example, org). Each word typed must begin some word of the entry:
   // "p" finds every name starting with P, "pe" narrows to Pe..., "pe fa" finds Peter Farago.
   function fold(t) {
     t = String(t).toLowerCase();

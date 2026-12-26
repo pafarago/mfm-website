@@ -844,7 +844,7 @@ function cleanMember_(email, rec) {
 }
 
 /**
- * The address as the roster has it, when an equivalent one was typed (jane.v.roberson@ for janevroberson@),
+ * The address as the roster has it, when an equivalent one was typed (pat.q.friend@ for patqfriend@),
  * so the session, the groups and the log all use the roster's form. Unknown addresses are returned as typed.
  */
 function rosterEmail_(email) {
@@ -857,7 +857,7 @@ function findByEmail_(email) {
   var cc = ensureConsentColumns_(sh);
   var data = sh.getDataRange().getValues();
   var cols = columns_(data[0]);
-  var key = emailKey_(email);   // jane.v.roberson@gmail.com finds janevroberson@gmail.com
+  var key = emailKey_(email);   // pat.q.friend@gmail.com finds patqfriend@gmail.com
   for (var i = 1; i < data.length; i++) {
     if (emailKey_(data[i][cols.email]) === key) {
       var td = termsInEffect_(data[i], cc);   // w27: an agreement from before they left isn't shown or counted
