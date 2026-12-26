@@ -1,211 +1,249 @@
 /**
- * MFM News: approve once, send to the group and post on the website.
+ * MFM News: sends an editor's message to an MFM group from a domain address.
  *
- * A manager or owner of GROUP emails a finished message to mfm-news@ (an
- * alias of admin@). Within 10 minutes the sender gets "Approval required for
- * <subject>" with Approve and Reject buttons above the message. Approve (and
- * Confirm on the page that opens) sends it to GROUP from "Midlothian Friends
- * Meeting News" <mfm-news@>, replies to mfm-news-reply@ and the author, and
- * posts it in the website's News category as POST says. Reject discards it.
- * Every message and decision is logged in the "MFM News log" Sheet in
- * admin@'s Drive. Each Monday admin@ gets a list of anything waiting more
- * than 48 hours.
+ * An owner or manager of the group writes a finished message in their own
+ * mail and sends it to one of the addresses in ROUTES, such as mfm-news@ (all
+ * are aliases of admin@). Within 10 minutes this script sends the message to
+ * that address's group. It comes from the address and title in ROUTES, e.g.
+ * "Midlothian Friends Meeting News" <mfm-news@>, with replies to the editor,
+ * and is posted in the website's News category if the route says so. There is
+ * no review step: a message sent to these addresses goes out. The editor then
+ * gets a "Sent" note, or a note saying why it wasn't sent.
  *
- * Runs as admin@midlothianfriends.org. The Approve/Reject buttons link to
- * the website's Confirm News Email page (/news-confirm/, in the mfm-docs
- * plugin), which talks to this script server to server through its web app
- * (Execute as: Me, Who has access: Anyone) using the shared API_KEY. The
- * visitor's browser never opens script.google.com.
+ * Runs as admin@midlothianfriends.org on a time trigger. Every message sent is
+ * logged in the "MFM News log" Sheet in admin@'s Drive.
  *
  * Required script properties (Project Settings → Script properties):
- *   GROUP            quaker-town-crier@midlothianfriends.org, or an existing
- *                    test-…@midlothianfriends.org group. Its managers and owners may submit.
- *   POST             ON (publish), DRAFT or OFF. ON only with the real group and
- *                    the real website; a test group needs DRAFT or OFF.
+ *   ROUTES           one entry per address, separated by semicolons (or new
+ *                    lines): address | group | title | website, e.g.
+ *                      mfm-news@ | quaker-town-crier@ | Midlothian Friends Meeting News | publish ;
+ *                      mfm-directory@ | directory@ | Midlothian Friends Directory News | off ;
+ *                      mfm-test@ | test-news@ | Midlothian Friends Meeting Test | draft
+ *                    website is publish, draft or off. publish is refused for a
+ *                    test-… group and unless WP_URL is the real website. Each
+ *                    address must be under "Send mail as" in admin@'s Gmail.
  *   WP_URL           https://midlothianfriends.org
  *   WP_USER          qtc-publisher (WordPress user, Author role)
  *   WP_APP_PASSWORD  its application password
- *   API_KEY          shared with the website (MFM_NEWS_KEY in wp-config.php),
- *                    at least 24 random characters
- * If any is missing or wrong, nothing is sent or posted and admin@ is told.
+ * Optional:
+ *   API_KEY          shared with the website (MFM_NEWS_KEY in wp-config.php);
+ *                    only for the old Confirm News Email page (see doGet)
+ * If a required setting is missing or wrong, nothing is sent or posted and
+ * admin@ is told.
  *
- * Kept by the script: LOG_SHEET_ID, LINK_SECRET, SEEN_IDS, FAILED_IDS, SETUP_ERROR.
+ * Kept by the script: LOG_SHEET_ID, SEEN_IDS, RETRYING, SENDING, SETUP_ERROR,
+ * FAILING_SINCE, FAIL_ALERTED.
  *
  * Run by hand from the editor:
- *   testSetup        checks every setting and prints what it found
- *   installTriggers  checks mail every 10 minutes; Monday list at 8 AM
+ *   testSetup        checks every setting and prints what it found; sends nothing
+ *   installTriggers  checks mail every 10 minutes
+ *   testAlert        puts a test alert in admin@'s Inbox
  */
 
-var VERSION = '2026-11-29';
+var VERSION = '2026-12-26';
 
-var LIVE_GROUP = 'quaker-town-crier@midlothianfriends.org';
 var DOMAIN = 'midlothianfriends.org';
 var LIVE_SITE = 'midlothianfriends.org';
-var SUBMIT = 'mfm-news@midlothianfriends.org';
-var REPLY = 'mfm-news-reply@midlothianfriends.org';
-var FROM_NAME = 'Midlothian Friends Meeting News';
+var ALERT_NAME = 'MFM Alerts';
+var ALERT_FROM = 'noreply@midlothianfriends.org';
 var LOOK_BACK = 'newer_than:7d';
-var STALE_HOURS = 48;
-var KEEP_IDS = 500;
+var ALERT_AFTER_MIN = 60;          // tell admin@ when something has kept failing this long
+var KEEP_IDS = 400;                // a script property holds at most 9 KB
 var TZ = 'America/New_York';
-var LOGO = 'https://midlothianfriends.org/logo.png';
-var LOG_HEADERS = ['Received', 'Name', 'Email', 'Subject', 'Status', 'Decided by', 'Decided at', 'Website', 'Gmail ID'];
+var LOG_HEADERS = ['Received', 'Name', 'Email', 'Subject', 'Status', 'Decided by', 'Decided at', 'Website', 'Gmail ID', 'Group'];
 
 /* ------------------------------------------------------------- settings */
 
 /**
  * The settings, checked. Throws an Error naming the problem when one is
- * missing or wrong. post is 'publish', 'draft' or 'off'.
+ * missing or wrong. routes is a list of {address, group, title, post}, post
+ * being 'publish', 'draft' or 'off'.
  */
 var config_cache_ = null;
 function config_() {
   if (config_cache_) return config_cache_;
   var p = PropertiesService.getScriptProperties();
   var get = function (k) { return (p.getProperty(k) || '').trim(); };
-  var missing = ['GROUP', 'POST', 'WP_URL', 'WP_USER', 'WP_APP_PASSWORD', 'API_KEY']
-    .filter(function (k) { return !get(k); });
+  var missing = ['ROUTES', 'WP_URL', 'WP_USER', 'WP_APP_PASSWORD'].filter(function (k) { return !get(k); });
   if (missing.length) throw new Error('Missing script propert' + (missing.length > 1 ? 'ies: ' : 'y: ') + missing.join(', '));
-
-  var group = get('GROUP').toLowerCase();
-  var isTest = new RegExp('^test-[a-z0-9._-]+@' + DOMAIN.replace(/\./g, '\\.') + '$').test(group);
-  if (group !== LIVE_GROUP && !isTest) {
-    throw new Error('GROUP must be ' + LIVE_GROUP + ' or a test-…@' + DOMAIN + ' group, not "' + group + '"');
-  }
-  try {
-    AdminDirectory.Groups.get(group);
-  } catch (e) {
-    throw new Error('GROUP ' + group + ' is not an existing group (' + e.message + ')');
-  }
-
-  var post = get('POST').toUpperCase();
-  if (['ON', 'DRAFT', 'OFF'].indexOf(post) < 0) throw new Error('POST must be ON, DRAFT or OFF, not "' + get('POST') + '"');
 
   var wpUrl = get('WP_URL').replace(/\/+$/, '');
   var host = (wpUrl.match(/^https?:\/\/([^\/:]+)/i) || [])[1];
   if (!host) throw new Error('WP_URL must be a web address like https://' + LIVE_SITE);
   var liveSite = host.toLowerCase().replace(/^www\./, '') === LIVE_SITE;
-  if (post === 'ON' && !(group === LIVE_GROUP && liveSite)) {
-    throw new Error('POST is ON, which is allowed only with GROUP ' + LIVE_GROUP + ' and WP_URL https://' +
-      LIVE_SITE + '. For testing use POST = DRAFT or OFF.');
-  }
-  if (get('API_KEY').length < 24) throw new Error('API_KEY must be at least 24 characters');
+
+  var routes = parseRoutes_(get('ROUTES'), liveSite);
+  var sendAs = sendAs_();
+  routes.forEach(function (r) {
+    checkGroup_(r.group);
+    if (sendAs.indexOf(r.address) < 0) {
+      throw new Error('ROUTES: ' + r.address + ' is not under "Send mail as" in admin@\'s Gmail (Settings → Accounts)');
+    }
+  });
 
   config_cache_ = {
-    group: group,
-    live: group === LIVE_GROUP,
-    post: post === 'ON' ? 'publish' : post === 'DRAFT' ? 'draft' : 'off',
+    routes: routes,
+    own: [me_()].concat(sendAs),
     wpUrl: wpUrl,
-    auth: 'Basic ' + Utilities.base64Encode(get('WP_USER') + ':' + get('WP_APP_PASSWORD')),
-    confirmUrl: wpUrl + '/news-confirm/',
-    apiKey: get('API_KEY')
+    auth: 'Basic ' + Utilities.base64Encode(get('WP_USER') + ':' + get('WP_APP_PASSWORD'))
   };
   return config_cache_;
 }
 
-/** The settings, or null after telling admin@ (once per distinct problem). */
-function configOrReport_() {
-  var p = PropertiesService.getScriptProperties();
-  try {
-    var cfg = config_();
-    if (p.getProperty('SETUP_ERROR')) p.deleteProperty('SETUP_ERROR');
-    return cfg;
-  } catch (e) {
-    if (p.getProperty('SETUP_ERROR') !== e.message) {
-      p.setProperty('SETUP_ERROR', e.message);
-      notifyAdmin_('MFM News: setup needs fixing',
-        'MFM News has stopped: nothing will be sent or posted until this is fixed.\n\n' + e.message +
-        '\n\nFix it in the script\'s Project Settings → Script properties, then run testSetup.');
+function parseRoutes_(spec, liveSite) {
+  var seen = {};
+  var full = function (a) {
+    a = a.toLowerCase();
+    if (/@$/.test(a)) a += DOMAIN;
+    if (!/^[a-z0-9._-]+@[a-z0-9.-]+$/.test(a) || a.split('@')[1] !== DOMAIN) {
+      throw new Error('ROUTES: "' + a + '" is not a ' + DOMAIN + ' address');
     }
-    console.error('Setup: ' + e.message);
-    return null;
-  }
+    return a;
+  };
+  var routes = spec.split(/[;\n]+/).map(function (s) { return s.trim(); }).filter(String).map(function (entry) {
+    var f = entry.split('|').map(function (s) { return s.trim(); });
+    if (f.length !== 4 || !f.every(String)) {
+      throw new Error('ROUTES entry "' + entry + '" should look like: address@ | group@ | Title | publish (or draft, off)');
+    }
+    var r = { address: full(f[0]), group: full(f[1]), title: f[2], post: f[3].toLowerCase() };
+    if (['publish', 'draft', 'off'].indexOf(r.post) < 0) {
+      throw new Error('ROUTES: "' + f[3] + '" for ' + r.address + ' must be publish, draft or off');
+    }
+    if (seen[r.address]) throw new Error('ROUTES lists ' + r.address + ' twice');
+    seen[r.address] = true;
+    if (r.post === 'publish' && (/^test-/.test(r.group) || !liveSite)) {
+      throw new Error('ROUTES: publish for ' + r.address + ' is allowed only with a real (not test-…) group and WP_URL https://' +
+        LIVE_SITE + '. Use draft or off.');
+    }
+    return r;
+  });
+  if (!routes.length) throw new Error('ROUTES has no entries');
+  routes.forEach(function (r) {
+    if (seen[r.group]) throw new Error('ROUTES: ' + r.group + ' can\'t be both a group and one of the addresses');
+  });
+  return routes;
 }
 
-/** The wording that depends on the settings. */
-function words_(cfg) {
-  var group = cfg.live ? 'the News group' : cfg.group;
-  return {
-    group: group,
-    willPost: cfg.post === 'publish' ? ' and will post on the "News" page of the MFM website'
-      : cfg.post === 'draft' ? ' and will be saved as a draft on the "News" page of the MFM website' : '',
-    toPost: cfg.post === 'publish' ? ' and to post it on the News page of the MFM website'
-      : cfg.post === 'draft' ? ' and to save it as a draft on the News page of the MFM website' : '',
-    posted: cfg.post === 'publish' ? ' and has also been posted on the News page of the MFM website'
-      : cfg.post === 'draft' ? ' and has also been saved as a draft on the News page of the MFM website' : ''
-  };
+/**
+ * Throws if the group doesn't exist. Any other failure (Google's servers
+ * having a bad moment) is marked transient, so it isn't reported as a setup
+ * problem. A group found to exist is remembered for 6 hours.
+ */
+function checkGroup_(email) {
+  var cache = CacheService.getScriptCache();
+  if (cache.get('group:' + email)) return;
+  try {
+    AdminDirectory.Groups.get(email);
+  } catch (e) {
+    if (/not found|404|does not exist/i.test(e.message)) {
+      throw new Error('ROUTES: ' + email + ' is not an existing group (' + e.message + ')');
+    }
+    throw transient_('Looking up ' + email + ' failed: ' + e.message);
+  }
+  cache.put('group:' + email, '1', 21600);
+}
+
+/** The addresses under "Send mail as" in admin@'s Gmail. */
+function sendAs_() {
+  var list;
+  try {
+    list = Gmail.Users.Settings.SendAs.list('me').sendAs || [];
+  } catch (e) {
+    throw transient_('Reading admin@\'s "Send mail as" list failed: ' + e.message);
+  }
+  return list.map(function (s) { return s.sendAsEmail.toLowerCase(); });
+}
+
+function transient_(message) {
+  var e = new Error(message);
+  e.transient = true;
+  return e;
 }
 
 /* ------------------------------------------------------------ entry points */
 
-/** Every 10 minutes: new messages to mfm-news@ get a review email. */
+/** Every 10 minutes: sends new messages to their groups. */
 function checkMail() {
-  var cfg = configOrReport_();
-  if (!cfg) return;
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(1000)) return;
   try {
-    var seen = loadList_('SEEN_IDS');
-    var failed = loadList_('FAILED_IDS');
-    var ids = listMessages_('(to:' + SUBMIT + ' OR deliveredto:' + SUBMIT + ') ' + LOOK_BACK)
-      .filter(function (id) { return seen.indexOf(id) < 0 && !loadRecord_(id); });
-    if (!ids.length) return;
-
-    var allowed = allowedSenders_(cfg);
-    ids.reverse().forEach(function (id) {   // oldest first
-      try {
-        intake_(cfg, id, allowed);
-        seen.push(id);
-      } catch (e) {
-        console.error('Message ' + id + ': ' + (e.stack || e));
-        if (failed.indexOf(id) < 0) {
-          failed.push(id);
-          notifyAdmin_('MFM News: a message could not be handled',
-            'Gmail message ' + id + ' sent to ' + SUBMIT + ' could not be handled:\n\n' + e.message +
-            '\n\nThe script keeps trying every 10 minutes. Details are in its Executions log.');
-        }
-      }
-    });
-    saveList_('SEEN_IDS', seen);
-    saveList_('FAILED_IDS', failed.filter(function (id) { return seen.indexOf(id) < 0; }));
+    if (!lock.tryLock(1000)) return;
+  } catch (e) {
+    checkFailed_(e);
+    return;
+  }
+  try {
+    var cfg = config_();
+    clearSetupError_();
+    reportInterrupted_(cfg);
+    check_(cfg);
+    checkSucceeded_();
+  } catch (e) {
+    if (/^(ROUTES|WP_URL|Missing script propert)/.test(e.message) && !e.transient) setupError_(e);
+    else checkFailed_(e);
   } finally {
     lock.releaseLock();
   }
 }
 
-/** Mondays: list messages waiting more than 48 hours. */
-function mondayDigest() {
-  var cfg = configOrReport_();
-  if (!cfg) return;
-  var now = Date.now();
-  var stale = records_().filter(function (r) {
-    return r.status === 'pending' && now - r.received > STALE_HOURS * 3600e3;
+function check_(cfg) {
+  var seen = loadJson_('SEEN_IDS', []);
+  var retrying = loadJson_('RETRYING', {});
+  var found = {};   // Gmail id → the routes it was addressed to
+  var order = [];
+  cfg.routes.forEach(function (r) {
+    listMessages_('(to:' + r.address + ' OR deliveredto:' + r.address + ') ' + LOOK_BACK).reverse().forEach(function (id) {
+      if (seen.indexOf(id) >= 0) return;
+      if (!found[id]) {
+        found[id] = [];
+        order.push(id);
+      }
+      found[id].push(r);
+    });
   });
-  if (!stale.length) return;
+  if (!order.length) return;
 
-  var admin = me_();
-  var rows = stale.map(function (r) {
-    return '<tr><td style="padding:10px 0;border-top:1px solid #cfd8e3">' +
-      '<div style="font-weight:bold">' + esc_(r.subject) + '</div>' +
-      '<div style="color:#5f6b78;font-size:14px">From ' + esc_(r.name || r.from) + ', ' + when_(r.received) + '</div>' +
-      '<div style="margin-top:8px">' + button_(link_(cfg, r, 'approve', admin), 'Approve', '#1E7B34') + ' ' +
-      button_(link_(cfg, r, 'reject', admin), 'Reject', '#111111') + '</div></td></tr>';
-  }).join('');
-  GmailApp.sendEmail(admin, 'MFM News: ' + stale.length + ' message' + (stale.length > 1 ? 's' : '') +
-    ' waiting for approval', stale.map(function (r) { return r.subject; }).join('\n'), {
-    htmlBody: '<div style="font-family:Arial,sans-serif;font-size:16px;color:#1f2933">' +
-      '<p>These messages to ' + esc_(SUBMIT) + ' have been waiting more than ' + STALE_HOURS +
-      ' hours. You can approve or reject them here, or remind the sender.</p>' +
-      '<table style="border-collapse:collapse;width:100%">' + rows + '</table></div>'
+  order.forEach(function (id) {   // oldest first within each address
+    var finish = function () {
+      seen.push(id);
+      delete retrying[id];
+      saveJson_('SEEN_IDS', seen.slice(-KEEP_IDS));
+      saveJson_('RETRYING', retrying);
+    };
+    var about = {};   // handle_ puts the verified message's details here
+    try {
+      var old = loadRecord_(id);
+      if (!old) handle_(cfg, id, found[id], finish, about);
+      else if (old.status === 'sending') interrupted_(cfg, id, old);
+      if (seen.indexOf(id) < 0) finish();
+    } catch (e) {
+      console.error('Message ' + id + ': ' + (e.stack || e));
+      if (seen.indexOf(id) >= 0) return;   // already sent (or given up on) and reported
+      // Nothing was sent: try again next time, and tell admin@ if it goes on.
+      var t = retrying[id] || { since: Date.now() };
+      if (!t.told && Date.now() - t.since >= ALERT_AFTER_MIN * 60e3) {
+        t.told = true;
+        alert_('delayed: ' + (about.rec ? about.rec.subject : 'a message to ' + found[id][0].address),
+          'This message has not been sent yet:\n\n' + details_(about.rec, found[id][0], id) +
+          '\n\nThe last error was:\n' + e.message + '\n\nThe script keeps trying every 10 minutes for 7 days. ' +
+          (about.rec ? 'The editor has been told.' : 'The editor has not been told, because the script could not read who sent it.') +
+          ' Details are in the script\'s Executions log.');
+        if (about.rec) {
+          note_(found[id][0], about.rec, 'Delayed', 'Your message has not gone out yet because of a technical problem. MFM News is still ' +
+            'trying, so there is no need to send it again. You will get another note when it has been sent.');
+        }
+      }
+      retrying[id] = t;
+      saveJson_('RETRYING', retrying);
+    }
   });
 }
 
 function installTriggers() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (['checkMail', 'mondayDigest'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
+    if (['checkMail', 'mondayDigest', 'renewWatch'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('checkMail').timeBased().everyMinutes(10).create();
-  ScriptApp.newTrigger('mondayDigest').timeBased().onWeekDay(ScriptApp.WeekDay.MONDAY).atHour(8).create();
-  console.log('checkMail every 10 minutes; mondayDigest Mondays around 8 AM.');
+  console.log('checkMail every 10 minutes.');
 }
 
 function testSetup() {
@@ -217,218 +255,276 @@ function testSetup() {
     console.error('SETUP PROBLEM: ' + e.message);
     return;
   }
-  PropertiesService.getScriptProperties().deleteProperty('SETUP_ERROR');
-  console.log('Group: ' + cfg.group + (cfg.live ? ' (the real group)' : ' (test group)') +
-    '   Website: ' + cfg.post + ' on ' + cfg.wpUrl);
-  console.log('May submit: ' + allowedSenders_(cfg).join(', '));
-  var sendAs = (Gmail.Users.Settings.SendAs.list('me').sendAs || []).map(function (s) { return s.sendAsEmail.toLowerCase(); });
-  console.log(SUBMIT + (sendAs.indexOf(SUBMIT) >= 0 ? ' is' : ' is NOT') + ' under Send mail as');
-  console.log('Buttons link to: ' + cfg.confirmUrl);
-  console.log('Web app (for MFM_NEWS_WEBAPP in wp-config.php): ' + ScriptApp.getService().getUrl());
+  clearSetupError_();
+  cfg.routes.forEach(function (r) {
+    var may = managersOf_(r.group);
+    console.log(r.address + ' → ' + r.group + ', from "' + r.title + '", website: ' + r.post +
+      '\n  May send: ' + (may.filter(function (a) { return cfg.own.indexOf(a) < 0; }).join(', ') || 'NOBODY yet') +
+      (may.indexOf(me_()) < 0 ? '\n  PROBLEM: admin@ is not an owner or manager of ' + r.group + ', so it may not be able to post there' : ''));
+  });
   var u = wp_(cfg, 'get', '/wp/v2/users/me?context=edit');
   console.log('WordPress: ' + u.username + ' (' + (u.roles || []).join(', ') + '), News category id ' + categoryId_(cfg));
   console.log('Log: ' + log_().getParent().getUrl());
-  console.log('Waiting for approval: ' + records_().filter(function (r) { return r.status === 'pending'; }).length);
 }
 
-/* ---------------------------------------------------------------- intake */
-
-function intake_(cfg, id, allowed) {
-  var m = Gmail.Users.Messages.get('me', id, {
-    format: 'metadata',
-    metadataHeaders: ['From', 'Subject', 'In-Reply-To', 'Auto-Submitted', 'Authentication-Results']
-  });
-  var h = headers_(m.payload);
-  var from = address_(h['from'] || '');
-  var subject = (h['subject'] || '').trim() || '(no subject)';
-  var skip = function (why) { console.log('Skipped ' + id + ' from ' + from + ' (' + why + '): ' + subject); };
-
-  if (h['in-reply-to'] || /^\s*(re|aw|sv)\s*:/i.test(subject)) return skip('a reply');
-  if (h['auto-submitted'] && h['auto-submitted'].toLowerCase() !== 'no') return skip('automatic');
-  if (allowed.indexOf(from) < 0) return skip('not a manager of ' + cfg.group);
-  if (/dmarc=fail/i.test(h['authentication-results'] || '')) return skip('failed sender check');
-
-  var rec = { id: id, from: from, name: name_(h['from'] || ''), subject: subject,
-    received: Number(m.internalDate), status: 'pending' };
-  saveRecord_(rec);
-  sendReview_(cfg, rec);
-  console.log('Review email sent to ' + from + ': ' + subject);
-}
-
-/** "Approval required for <subject>": instructions and buttons, then the message. */
-function sendReview_(cfg, rec) {
-  var msg = load_(rec.id);
-  var w = words_(cfg);
-  var p = function (s) { return '<p style="margin:0 0 12px">' + s + '</p>'; };
-  var top =
-    '<div style="font-family:Arial,sans-serif;font-size:16px;color:#1f2933;background:#f5f5f7;' +
-    'border-radius:14px;padding:16px 18px;margin-bottom:18px">' +
-    p('Please select approve or reject below.') +
-    p('If you select approve, <b>' + esc_(rec.subject) + '</b> will be sent to ' + esc_(w.group) + w.willPost + '.') +
-    p('If you select reject, the email will be discarded.') +
-    p('If you have already submitted a corrected version of this email, then select reject.') +
-    '<div style="margin-top:16px">' + button_(link_(cfg, rec, 'approve', rec.from), 'Approve', '#1E7B34') +
-    '&nbsp;&nbsp;' + button_(link_(cfg, rec, 'reject', rec.from), 'Reject', '#111111') + '</div>' +
-    '</div>' +
-    '<hr style="border:0;border-top:1px solid #cfd8e3;margin:0 0 18px">';
-  GmailApp.sendEmail(rec.from, 'Approval required for ' + rec.subject,
-    'Approve: ' + link_(cfg, rec, 'approve', rec.from) + '\nReject: ' + link_(cfg, rec, 'reject', rec.from) +
-    '\n\n' + plain_(msg.html), {
-      name: 'MFM News',
-      htmlBody: top + msg.html,
-      inlineImages: msg.inline,
-      attachments: msg.attachments
-    });
-}
-
-/* -------------------------------------------------------------- decisions */
+/* --------------------------------------------------------- one message */
 
 /**
- * Approves or rejects a message (asked for by the website). Returns {ok, message, link}; a "%LINK%"
- * in message marks where the page puts the link.
+ * Sends one message, or skips or refuses it. finish() marks it as dealt with;
+ * it is called BEFORE sending, so a failure can never send a message twice.
+ * Throws only while nothing has been sent and it is safe to try again.
+ * about.rec is filled in once the sender is known to be a real editor.
  */
-function decide_(id, action, r, s) {
-  if (['approve', 'reject'].indexOf(action) < 0 || !id || !r || s !== sign_(id, action, r)) {
-    return { ok: false, message: 'This link is not valid. Please close this page.' };
+function handle_(cfg, id, routes, finish, about) {
+  var m = Gmail.Users.Messages.get('me', id, {
+    format: 'metadata',
+    metadataHeaders: ['From', 'Subject', 'In-Reply-To', 'Auto-Submitted', 'Precedence', 'Authentication-Results']
+  });
+  var h = headers_(m.payload);
+  var from = sender_(m.payload);
+  var subject = (h['subject'] || '').trim();
+  var rec = { id: id, from: from || h['from'] || '', name: name_(h['from'] || ''), subject: subject || '(no subject)',
+    received: Number(m.internalDate), status: 'sending', group: routes[0].group };
+  var skip = function (why) { console.log('Skipped ' + id + ' from ' + (from || h['from']) + ' (' + why + '): ' + subject); };
+
+  if (h['auto-submitted'] && h['auto-submitted'].toLowerCase() !== 'no') return skip('automatic');
+  if (/^(bulk|junk|list|auto_reply)$/i.test((h['precedence'] || '').trim())) return skip('automatic');
+  if (!from) return skip('unclear From line');
+  if (cfg.own.indexOf(from) >= 0) {
+    skip('sent from admin@ or an alias');
+    alert_('not sent: ' + rec.subject,
+      'This message was not sent, because messages from admin@ and its aliases are never sent on. Please send it from your ' +
+      'personal address.\n\n' + details_(rec, routes[0], id));
+    return;
   }
-  var cfg = configOrReport_();
-  if (!cfg) return { ok: false, message: SETUP_MSG };
-  var lock = LockService.getScriptLock();
-  lock.waitLock(30000);
+  var isEditor = cfg.routes.some(function (r) { return managersOf_(r.group).indexOf(from) >= 0; });
+  if (!isEditor) return skip('not an owner or manager of any group in ROUTES');
+  if (!genuine_(m.payload, from)) {
+    skip('failed sender check');
+    alert_('not sent, sender not verified: ' + rec.subject,
+      'This message was not sent, because Gmail could not confirm that it really came from ' + from + '. It may be a forgery. ' +
+      'If it is genuine, ask the sender to send it again from their usual mail program. The sender has not been told.\n\n' +
+      details_(rec, routes[0], id));
+    return;
+  }
+
+  // From here on the sender is a known editor, so tell them why something isn't sent.
+  about.rec = rec;
+  var refuse = function (why) {
+    skip(why);
+    finish();
+    note_(routes[0], rec, 'Not sent', 'Your message was not sent to anyone. ' + why);
+  };
+  if (h['in-reply-to'] || /^\s*(re|aw|sv)\s*:/i.test(subject)) {
+    return refuse('It looks like a reply. Please start a new message, copy your text into it, and send that.');
+  }
+  if (!subject) return refuse('It has no subject. Please add one and send it again.');
+  if (routes.length > 1) {
+    return refuse('It was addressed to ' + routes.map(function (r) { return r.address; }).join(' and ') +
+      '. Please send it to one of them at a time.');
+  }
+  var route = routes[0];
+  if (managersOf_(route.group).indexOf(from) < 0) {
+    return refuse('Only owners and managers of ' + route.group + ' can send to it, and ' + from + ' isn\'t one of them.');
+  }
+
+  var msg = load_(id);
+  if (!plain_(msg.html) && !Object.keys(msg.inline).length && !msg.attachments.length) return refuse('It is empty.');
+  send_(cfg, route, msg, rec, finish);
+}
+
+function send_(cfg, route, msg, rec, finish) {
+  var p = PropertiesService.getScriptProperties();
+  saveRecord_(rec);
+  p.setProperty('SENDING', rec.id);
+  finish();
+
   try {
-    var rec = loadRecord_(id);
-    if (!rec) return { ok: false, message: 'This message is no longer waiting for approval. Please close this page.' };
-    if (rec.status !== 'pending') return { ok: true, message: already_(rec) };
-
-    rec.decidedBy = r.toLowerCase();
-    rec.decidedAt = Date.now();
-    if (action === 'reject') {
-      rec.status = 'rejected';
-      saveRecord_(rec);
-      return { ok: true, message: rec.subject + ' has been discarded. Please close this page.' };
-    }
-
-    var msg = load_(id);
-    var w = words_(cfg);
-    GmailApp.sendEmail(cfg.group, rec.subject, plain_(msg.html), {
-      from: SUBMIT,
-      name: FROM_NAME,
-      replyTo: REPLY + ', ' + rec.from,
+    GmailApp.sendEmail(route.group, rec.subject, plain_(msg.html), {
+      from: route.address,
+      name: route.title,
+      replyTo: rec.from,
       htmlBody: msg.html,
       inlineImages: msg.inline,
       attachments: msg.attachments
     });
-    rec.status = 'approved';
-    rec.website = cfg.post === 'off' ? 'not posted (POST = OFF)' : '';
-    saveRecord_(rec);
-    if (cfg.post === 'off') {
-      return { ok: true, message: rec.subject + ' has been emailed to ' + w.group + '. Please close this page.' };
-    }
+  } catch (e) {
+    console.error('Sending ' + rec.id + ': ' + (e.stack || e));
+    rec.status = 'failed';
+    log_try_(rec);
+    p.deleteProperty('SENDING');
+    alert_('FAILED: ' + rec.subject,
+      'Sending this message failed:\n\n' + details_(rec, route, rec.id) + '\n\nThe error was:\n' + e.message +
+      '\n\nThe script does not try again, so that nobody gets it twice. Look in admin@\'s Sent folder to be sure it did not go out, ' +
+      'then tell the editor whether to send it again. The editor has been asked to wait for you.');
+    note_(route, rec, 'Problem', WAIT);
+    return;
+  }
+  rec.status = 'sent';
+  rec.decidedAt = Date.now();
+  rec.website = route.post === 'off' ? 'not posted (off)' : '';
+  log_try_(rec);
+  console.log('Sent "' + rec.subject + '" from ' + rec.from + ' to ' + route.group);
 
+  var web = 'It was not posted on the website; messages to ' + route.address + ' are only emailed.';
+  if (route.post !== 'off') {
     try {
-      var post = publish_(cfg, msg, rec);
-      var link = cfg.post === 'publish' ? post.link : cfg.wpUrl + '/wp-admin/post.php?post=' + post.id + '&action=edit';
-      rec.website = (cfg.post === 'draft' ? 'draft: ' : '') + link;
-      saveRecord_(rec);
-      return { ok: true, link: link,
-        message: rec.subject + ' has been emailed to ' + w.group + w.posted + '. Please check the post at %LINK% and close this page.' };
+      var post = publish_(cfg, msg, rec, route.post);
+      if (route.post === 'draft') {
+        rec.website = 'draft: ' + cfg.wpUrl + '/wp-admin/post.php?post=' + post.id + '&action=edit';
+        web = 'It was saved as a draft on the website, which only its administrators can see.';
+      } else {
+        rec.website = post.link;
+        web = 'It is also on the News page of the website:\n' + post.link;
+      }
     } catch (e) {
+      console.error('Website post for ' + rec.id + ': ' + (e.stack || e));
       rec.website = 'FAILED: ' + e.message;
-      saveRecord_(rec);
-      console.error('Website post for ' + id + ': ' + (e.stack || e));
-      notifyAdmin_('MFM News: sent but not posted on the website',
-        '"' + rec.subject + '" was approved and emailed to ' + cfg.group + ', but posting it on the website failed:\n\n' +
-        e.message + '\n\nAdd it to News by hand in wp-admin (the email itself went out normally).');
-      return { ok: false, message: rec.subject + ' has been emailed to ' + w.group +
-        ', but posting it on the website failed; admin@ has been told. Please close this page.' };
+      web = 'It could not be posted on the website. admin@ has been told and will add it, so please don\'t send it again.';
+      alert_('emailed, but not on the website: ' + rec.subject,
+        'This message was emailed to the group, but posting it on the website failed:\n\n' + details_(rec, route, rec.id) +
+        '\n\nThe error was:\n' + e.message + '\n\nAdd it to News by hand in wp-admin. The email went out normally.');
     }
-  } finally {
-    lock.releaseLock();
+    log_try_(rec);
+  }
+  p.deleteProperty('SENDING');
+  note_(route, rec, 'Sent', 'Your message was emailed to ' + route.group + ' on ' + when_(rec.decidedAt) + '.\n\n' + web);
+}
+
+var WAIT = 'There was a problem while sending your message, and it may or may not have gone out. Please don\'t send it again yet. ' +
+  'admin@ has been told, and will check and let you know.';
+
+/** Saves the log row. The message has gone by now, so a Sheet problem is reported, not thrown. */
+function log_try_(rec) {
+  try {
+    saveRecord_(rec);
+  } catch (e) {
+    console.error('Log row for ' + rec.id + ' (' + rec.status + '): ' + e.message);
   }
 }
 
-var SETUP_MSG = 'MFM News isn\'t set up correctly, so nothing was sent or posted. admin@ has been told; ' +
-  'the links in your email will work again once it\'s fixed. Please close this page.';
-
-function already_(rec) {
-  var by = rec.decidedBy ? ' by ' + rec.decidedBy : '';
-  return rec.subject + ' was already ' + rec.status + by + ' on ' + when_(rec.decidedAt) + '. Please close this page.';
+/** If a run was cut off in the middle of sending or posting, tells admin@ and the editor. */
+function reportInterrupted_(cfg) {
+  var p = PropertiesService.getScriptProperties();
+  var id = p.getProperty('SENDING');
+  if (!id) return;
+  interrupted_(cfg, id, loadRecord_(id));
+  p.deleteProperty('SENDING');
 }
 
-/* ------------------------------------------------------------- web pages */
+function interrupted_(cfg, id, rec) {
+  var route = rec && cfg.routes.filter(function (r) { return r.group === rec.group; })[0];
+  if (rec && rec.status === 'sent') {   // the email went; the website step was cut off
+    var done = !!rec.website;           // only the note was left to do
+    if (!done) {
+      rec.website = 'check';
+      log_try_(rec);
+      alert_('emailed, but check the website: ' + rec.subject,
+        'This message was emailed to the group, but the script was interrupted while posting it on the website:\n\n' +
+        details_(rec, route, id) + '\n\nLook in News in wp-admin, and add it by hand if it is missing.');
+    }
+    if (route) {
+      note_(route, rec, 'Sent', 'Your message was emailed to ' + rec.group + ' on ' + when_(rec.decidedAt) + '.' +
+        (done ? '' : '\n\nIt may not be on the website yet. admin@ has been told, so please don\'t send it again.'));
+    }
+    return;
+  }
+  if (rec) {
+    rec.status = 'check';
+    log_try_(rec);
+  }
+  alert_('check whether this went out: ' + (rec ? rec.subject : 'Gmail message ' + id),
+    'The script was interrupted while sending this message:\n\n' + details_(rec, route, id) +
+    '\n\nLook in admin@\'s Sent folder. If it is there, it went to the group, but it may be missing from News on the website. ' +
+    'If it is not there, ask the editor to send it again. The script does not try again by itself. ' +
+    (route ? 'The editor has been asked to wait for you.' : 'The editor has not been told.'));
+  if (route) note_(route, rec, 'Problem', WAIT);
+}
+
+/** Which mailing a note or alert is about. rec or route may be missing; id is given for admin@ only. */
+function details_(rec, route, id) {
+  var lines = [];
+  if (rec) {
+    lines.push('Subject: ' + rec.subject);
+    lines.push('From: ' + (rec.name ? rec.name + ' <' + rec.from + '>' : rec.from));
+    lines.push('Received: ' + when_(rec.received));
+  }
+  if (route) {
+    lines.push('Sent to: ' + route.address);
+    lines.push('For group: ' + route.group);
+  } else if (rec && rec.group) {
+    lines.push('For group: ' + rec.group);
+  }
+  if (id) lines.push('Gmail ID: ' + id + ' (as in the MFM News log)');
+  return lines.join('\n');
+}
+
+/** A short note to the editor about their message, e.g. "Sent: <subject>". Never throws. */
+function note_(route, rec, what, body) {
+  try {
+    GmailApp.sendEmail(rec.from, what + ': ' + rec.subject,
+      body + '\n\nYour message:\n' + details_(rec, route) + '\n\nQuestions? Reply to this note, which goes to admin@' + DOMAIN + '.',
+      { from: route.address, name: 'MFM News', replyTo: 'admin@' + DOMAIN });
+  } catch (e) {
+    console.error(what + ' note to ' + rec.from + ': ' + e.message);
+  }
+}
+
+/* ---------------------------------------------------- who sent it, really */
+
+/** The address in the From line, or '' unless there is exactly one, plainly written. */
+function sender_(payload) {
+  var all = (payload.headers || []).filter(function (x) { return x.name.toLowerCase() === 'from'; });
+  if (all.length !== 1) return '';
+  var s = all[0].value.replace(/"(?:\\.|[^"\\])*"/g, '').trim();   // drop quoted names, which may hold anything
+  var m = s.match(/^[^<>()]*<([^<>\s,]+@[^<>\s,]+)>$/) || s.match(/^([^<>()\s,]+@[^<>()\s,]+)$/);
+  return m ? m[1].toLowerCase() : '';
+}
 
 /**
- * The web app. With api=1 and the right key (from the website, server to
- * server) it answers in JSON: op=info describes a message for the Confirm
- * News Email page, op=decide approves or rejects it. Anything else (an old
- * link straight to this script) gets a pointer to the website's page.
+ * Whether Gmail confirmed the sender's domain when the message arrived. Uses
+ * only the first Authentication-Results header, the one Gmail added. Mail
+ * between two accounts in our own domain may have none; mail from outside
+ * always does.
  */
+function genuine_(payload, from) {
+  var domain = from.split('@')[1];
+  var all = (payload.headers || []).filter(function (x) { return x.name.toLowerCase() === 'authentication-results'; });
+  if (!all.length) return domain === DOMAIN;
+  var r = all[0].value.toLowerCase();
+  if (!/^\s*mx\.google\.com\s*;/.test(r)) return false;
+  var results = r.split(';');
+  // True if one result starts with "test=pass" and its field names the sender's own domain.
+  var passes = function (test, field) {
+    return results.some(function (x) {
+      if (!new RegExp('^\\s*' + test + '=pass\\b').test(x)) return false;
+      var m = x.match(new RegExp('\\b' + field + '="?(?:[^\\s"@]*@)?([a-z0-9.-]+)'));
+      return !!m && m[1] === domain;
+    });
+  };
+  if (/;\s*dmarc=/.test(r)) return passes('dmarc', 'header\\.from');
+  // The sender's domain publishes no DMARC policy: accept its own signature or its own server.
+  return passes('dkim', 'header\\.[id]') || passes('spf', 'smtp\\.mailfrom');
+}
+
+/* -------------------------------------------------- the old Confirm page */
+
+/**
+ * The web app. Review emails sent before 26 Dec 2026 have Approve and Reject
+ * buttons that open the website's Confirm News Email page, which asks here.
+ * It now says that approval is no longer used. Nothing is sent from here.
+ */
+var GONE = 'Approve and Reject are no longer used. A message sent to mfm-news@' + DOMAIN + ' now goes out by itself within about ' +
+  '10 minutes. If this one never went out, please send it there again. Please close this page.';
+
 function doGet(e) {
   var p = (e && e.parameter) || {};
-  if (p.api) return json_(api_(p));
-  var site = '';
-  try { site = config_().confirmUrl; } catch (err) { site = ''; }
-  var qs = ['a', 'id', 'r', 's'].map(function (k) { return k + '=' + encodeURIComponent(p[k] || ''); }).join('&');
-  var html = '<p style="font:18px Arial,sans-serif;margin:2em">' +
-    (site ? 'This page has moved. <a target="_top" href="' + esc_(site + '?' + qs) + '">Open Confirm News Email</a>.'
-      : 'Please use the buttons in your email.') + '</p>';
-  return HtmlService.createHtmlOutput(html).setTitle('Confirm News Email');
-}
-
-function api_(p) {
-  var key = PropertiesService.getScriptProperties().getProperty('API_KEY') || '';
-  if (!key || !safeEqual_(String(p.key || ''), key)) return { ok: false, message: 'Not allowed.' };
-  if (p.op === 'decide') return decide_(p.id, p.a, p.r, p.s);
-  if (p.op !== 'info') return { ok: false, message: 'Unknown request.' };
-
-  var bad = { state: 'done', ok: false, message: 'This link is not valid. Please close this page.' };
-  if (['approve', 'reject'].indexOf(p.a) < 0 || !p.id || !p.r || p.s !== sign_(p.id, p.a, p.r)) return bad;
-  var cfg = configOrReport_();
-  if (!cfg) return { state: 'done', ok: false, message: SETUP_MSG };
-  var rec = loadRecord_(p.id);
-  if (!rec) return { state: 'done', ok: false, message: 'This message is no longer waiting for approval. Please close this page.' };
-  if (rec.status !== 'pending') return { state: 'done', ok: true, message: already_(rec) };
-  var w = words_(cfg);
-  return {
-    state: 'ask', ok: true,
-    subject: rec.subject,
-    from: rec.name ? rec.name + ' <' + rec.from + '>' : rec.from,
-    received: when_(rec.received),
-    before: p.a === 'approve' ? 'Select confirm to send ' : 'Select confirm to discard ',
-    after: p.a === 'approve' ? ' to ' + w.group + w.toPost + '. Otherwise select cancel.' : '. Otherwise select cancel.'
-  };
-}
-
-function json_(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
-}
-
-function safeEqual_(a, b) {
-  if (a.length !== b.length) return false;
-  var d = 0;
-  for (var i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return d === 0;
-}
-
-function link_(cfg, rec, action, to) {
-  return cfg.confirmUrl + '?a=' + action + '&id=' + encodeURIComponent(rec.id) + '&r=' + encodeURIComponent(to) +
-    '&s=' + sign_(rec.id, action, to);
-}
-
-function button_(href, label, color) {
-  return '<a href="' + esc_(href) + '" style="display:inline-block;padding:12px 30px;border-radius:12px;' +
-    'background:' + color + ';color:#ffffff;font-weight:bold;font-size:17px;text-decoration:none">' + label + '</a>';
-}
-
-function sign_(id, action, to) {
-  var p = PropertiesService.getScriptProperties();
-  var key = p.getProperty('LINK_SECRET');
-  if (!key) {
-    key = Utilities.getUuid() + Utilities.getUuid();
-    p.setProperty('LINK_SECRET', key);
+  if (p.api) {
+    var key = PropertiesService.getScriptProperties().getProperty('API_KEY') || '';
+    var out = key && String(p.key || '') === key ? { state: 'done', ok: false, message: GONE } : { ok: false, message: 'Not allowed.' };
+    return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
   }
-  return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(
-    id + '|' + action + '|' + String(to).toLowerCase(), key)).replace(/=+$/, '');
+  return HtmlService.createHtmlOutput('<p style="font:18px Arial,sans-serif;margin:2em">' + esc_(GONE) + '</p>').setTitle('MFM News');
 }
 
 /* ------------------------------------------------------------ the message */
@@ -464,11 +560,6 @@ function headers_(part) {
 
 function partHeader_(part, name) {
   return headers_(part)[name] || '';
-}
-
-function address_(s) {
-  var m = s.match(/<([^>]+)>/);
-  return (m ? m[1] : s).trim().toLowerCase();
 }
 
 function name_(s) {
@@ -552,7 +643,8 @@ function esc_(s) {
 
 /* ------------------------------------------------------------- WordPress */
 
-function publish_(cfg, msg, rec) {
+/** Posts the message in News, published or as a draft (mode). */
+function publish_(cfg, msg, rec, mode) {
   var stamp = Utilities.formatDate(new Date(rec.received), TZ, 'yyyy-MM-dd');
   var html = msg.html;
   Object.keys(msg.inline).forEach(function (key) {
@@ -567,7 +659,7 @@ function publish_(cfg, msg, rec) {
   return wp_(cfg, 'post', '/wp/v2/posts', {
     title: rec.subject,
     content: html,
-    status: cfg.post === 'publish' ? 'publish' : 'draft',
+    status: mode === 'publish' ? 'publish' : 'draft',
     categories: [categoryId_(cfg)]
   });
 }
@@ -630,31 +722,17 @@ function log_() {
     sh.getRange('I:I').setNumberFormat('@');
     sh.setColumnWidth(4, 320);
     sh.setColumnWidth(8, 320);
-    migrateProperties_(sh);
   }
   log_cache_ = ss.getSheetByName('Log') || ss.getSheets()[0];
+  // Logs made before 26 Dec 2026 have no Group column yet.
+  var last = log_cache_.getRange(1, LOG_HEADERS.length);
+  if (last.getValue() !== 'Group') last.setValue('Group').setFontWeight('bold');
   return log_cache_;
-}
-
-/** Moves records kept as R_<id> script properties (version 2026-11-26) into the log. */
-function migrateProperties_(sh) {
-  var p = PropertiesService.getScriptProperties();
-  var all = p.getProperties();
-  Object.keys(all).filter(function (k) { return k.indexOf('R_') === 0; }).forEach(function (k) {
-    try {
-      var r = JSON.parse(all[k]);
-      if (r.status === 'denied') r.status = 'rejected';
-      sh.appendRow(toRow_(r));
-    } catch (e) {
-      console.warn('Could not move ' + k + ': ' + e.message);
-    }
-    p.deleteProperty(k);
-  });
 }
 
 function toRow_(r) {
   return [new Date(r.received), r.name || '', r.from, r.subject, r.status, r.decidedBy || '',
-    r.decidedAt ? new Date(r.decidedAt) : '', r.website || '', r.id];
+    r.decidedAt ? new Date(r.decidedAt) : '', r.website || '', r.id, r.group || ''];
 }
 
 function fromRow_(v) {
@@ -662,7 +740,7 @@ function fromRow_(v) {
     received: v[0] instanceof Date ? v[0].getTime() : Number(v[0]),
     name: v[1], from: v[2], subject: String(v[3]), status: v[4], decidedBy: v[5],
     decidedAt: v[6] instanceof Date ? v[6].getTime() : (v[6] ? Number(v[6]) : null),
-    website: v[7], id: String(v[8])
+    website: v[7], id: String(v[8]), group: String(v[9] || '')
   };
 }
 
@@ -686,33 +764,25 @@ function loadRecord_(id) {
   return row ? fromRow_(log_().getRange(row, 1, 1, LOG_HEADERS.length).getValues()[0]) : null;
 }
 
-function records_() {
-  var sh = log_();
-  var last = sh.getLastRow();
-  if (last < 2) return [];
-  return sh.getRange(2, 1, last - 1, LOG_HEADERS.length).getValues().map(fromRow_);
-}
-
 /* ------------------------------------------------------------ bookkeeping */
 
 function me_() {
   return Session.getEffectiveUser().getEmail().toLowerCase();
 }
 
-/** GROUP's managers and owners; admin@'s aliases count when admin@ is one. */
-function allowedSenders_(cfg) {
+/** A group's owners and managers. */
+var managers_cache_ = {};
+function managersOf_(group) {
+  if (managers_cache_[group]) return managers_cache_[group];
   var out = [];
   var token;
   do {
-    var r = AdminDirectory.Members.list(cfg.group, { roles: 'OWNER,MANAGER', pageToken: token });
+    var r = AdminDirectory.Members.list(group, { roles: 'OWNER,MANAGER', pageToken: token });
     (r.members || []).forEach(function (m) { if (m.email) out.push(m.email.toLowerCase()); });
     token = r.nextPageToken;
   } while (token);
-  if (out.indexOf(me_()) >= 0) {
-    (Gmail.Users.Settings.SendAs.list('me').sendAs || []).forEach(function (s) { out.push(s.sendAsEmail.toLowerCase()); });
-  }
-  var never = [SUBMIT, REPLY];
-  return out.filter(function (a, i) { return never.indexOf(a) < 0 && out.indexOf(a) === i; });
+  managers_cache_[group] = out;
+  return out;
 }
 
 function listMessages_(q) {
@@ -726,22 +796,105 @@ function listMessages_(q) {
   return ids;
 }
 
-function loadList_(key) {
+function loadJson_(key, empty) {
   try {
-    return JSON.parse(PropertiesService.getScriptProperties().getProperty(key) || '[]');
+    return JSON.parse(PropertiesService.getScriptProperties().getProperty(key)) || empty;
   } catch (e) {
-    return [];
+    return empty;
   }
 }
 
-function saveList_(key, ids) {
-  PropertiesService.getScriptProperties().setProperty(key, JSON.stringify(ids.slice(-KEEP_IDS)));
+function saveJson_(key, value) {
+  PropertiesService.getScriptProperties().setProperty(key, JSON.stringify(value));
 }
 
 function when_(ms) {
   return Utilities.formatDate(new Date(ms), TZ, "EEE, MMM d 'at' h:mm a");
 }
 
-function notifyAdmin_(subject, body) {
-  GmailApp.sendEmail(me_(), subject, body);
+/* ----------------------------------------------------------------- alerts */
+
+/** Tells admin@ about a wrong setting, once per distinct problem. */
+function setupError_(e) {
+  console.error('Setup: ' + e.message);
+  var p = PropertiesService.getScriptProperties();
+  if (p.getProperty('SETUP_ERROR') === e.message) return;
+  p.setProperty('SETUP_ERROR', e.message);
+  alert_('setup needs fixing',
+    'MFM News has stopped: nothing will be sent or posted until this is fixed.\n\n' + e.message +
+    '\n\nFix it, then run testSetup in the script editor. Messages sent meanwhile (up to 7 days) go out once it works again.');
+}
+
+function clearSetupError_() {
+  var p = PropertiesService.getScriptProperties();
+  if (p.getProperty('SETUP_ERROR')) p.deleteProperty('SETUP_ERROR');
+}
+
+/** Google's servers fail now and then, so admin@ is told only after an hour of failures. */
+function checkFailed_(e) {
+  console.error('Mail check failed: ' + (e.stack || e));
+  try {
+    var p = PropertiesService.getScriptProperties();
+    var now = Date.now();
+    var since = Number(p.getProperty('FAILING_SINCE'));
+    if (!since) {
+      p.setProperty('FAILING_SINCE', String(now));
+    } else if (now - since >= ALERT_AFTER_MIN * 60e3 && !p.getProperty('FAIL_ALERTED')) {
+      p.setProperty('FAIL_ALERTED', '1');
+      alert_('checking mail keeps failing',
+        'MFM News hasn\'t been able to check for new messages since ' + when_(since) + '. The last error was:\n\n' + e.message +
+        '\n\nMessages aren\'t lost; they go out once checks work again, and you\'ll get a note when they do.');
+    }
+  } catch (e2) {
+    console.error('Could not record the failure: ' + e2.message);
+  }
+}
+
+function checkSucceeded_() {
+  var p = PropertiesService.getScriptProperties();
+  var since = Number(p.getProperty('FAILING_SINCE'));
+  if (!since) return;
+  var told = p.getProperty('FAIL_ALERTED');
+  p.deleteProperty('FAILING_SINCE');
+  p.deleteProperty('FAIL_ALERTED');
+  if (told) alert_('checking mail works again', 'MFM News is checking mail normally again. It had been failing since ' + when_(since) + '.');
+}
+
+/**
+ * Puts an alert in admin@'s Inbox, unread, From "MFM Alerts" <noreply@>, the
+ * same way as the roster project (Alerts.js there). Mail that admin@ sends to
+ * itself lands only in Sent, so it is imported instead of sent. Never throws.
+ */
+function alert_(subject, body) {
+  try {
+    var raw = [
+      'From: "' + ALERT_NAME + '" <' + ALERT_FROM + '>',
+      'To: ' + me_(),
+      'Subject: ' + mimeHeader_('[MFM News] ' + subject),
+      'Date: ' + new Date().toUTCString(),
+      'Message-ID: <' + Utilities.getUuid() + '@' + DOMAIN + '>',
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      Utilities.base64Encode(body, Utilities.Charset.UTF_8).replace(/(.{76})/g, '$1\r\n')
+    ].join('\r\n');
+    Gmail.Users.Messages['import'](
+      { raw: Utilities.base64EncodeWebSafe(raw, Utilities.Charset.UTF_8), labelIds: ['INBOX', 'UNREAD'] },
+      'me', null, { neverMarkSpam: true });
+  } catch (e) {
+    console.error('Could not put the alert "' + subject + '" in admin@\'s Inbox: ' + e.message + '\n\n' + body);
+  }
+}
+
+/** A header value, encoded (RFC 2047) when it isn't plain ASCII. */
+function mimeHeader_(s) {
+  s = String(s).replace(/[\r\n]+/g, ' ');
+  return /^[\x20-\x7e]*$/.test(s) ? s : '=?UTF-8?B?' + Utilities.base64Encode(s, Utilities.Charset.UTF_8) + '?=';
+}
+
+/** Run from the editor: puts a test alert in admin@'s Inbox. */
+function testAlert() {
+  alert_('test alert', 'This is a test alert from MFM News, ' + new Date() + '.\n\nIt should be in admin@\'s Inbox, unread, and not in Sent.');
+  console.log('Test alert imported. Check admin@\'s Inbox.');
 }

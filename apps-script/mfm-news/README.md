@@ -1,60 +1,87 @@
 # MFM News
 
-Approve once: a message emailed to **mfm-news@midlothianfriends.org** by a
-manager or owner of the Quaker Town Crier group is sent to the group and
-posted in the website's News category, after its sender clicks Approve.
-The comment at the top of `Code.js` describes it in full.
+An owner or manager of an MFM group writes a finished message in their own
+mail and sends it to one of these addresses. Within about 10 minutes it goes
+to the group from that domain address, with replies going to the editor.
+There is no review step: **a message sent here goes out.** The editor then gets
+a "Sent" note.
 
-Messages that should not go on the website (directory@ and so on) are sent
-straight to their group as before; the script never sees them.
+| Send to | Goes to group | Title readers see | Website |
+|---|---|---|---|
+| `mfm-news@` | `quaker-town-crier@` | Midlothian Friends Meeting News | posted in News |
+| `mfm-directory@` | `directory@` | Midlothian Friends Directory News | not posted |
+| `mfm-test@` | `test-news@` | Midlothian Friends Meeting Test | saved as a draft |
+
+The table is the `ROUTES` script property. On one line, entries separated by
+semicolons:
+
+```
+mfm-news@ | quaker-town-crier@ | Midlothian Friends Meeting News | publish ; mfm-directory@ | directory@ | Midlothian Friends Directory News | off ; mfm-test@ | test-news@ | Midlothian Friends Meeting Test | draft
+```
+
+The last field is `publish`, `draft` or `off`. A test-… group can't be
+`publish`.
 
 ## Setup (once)
 
-1. **Admin console:** add `mfm-news@` and `mfm-news-reply@` as aliases of
-   admin@ (Directory → Users → admin → Add alternate emails).
+1. **Admin console:** add each address (`mfm-news@`, `mfm-directory@`,
+   `mfm-test@`) as an alias of admin@ (Directory → Users → admin → Add
+   alternate emails). An address can't be the name of a group.
 2. **admin@'s Gmail:** Settings → Accounts → Send mail as → Add another
-   address: name "Midlothian Friends Meeting News", address
-   `mfm-news@midlothianfriends.org`, "Treat as an alias" ticked.
-3. **WordPress:** user `qtc-publisher` (Author) with an application password.
-4. **Apps Script**, signed in as admin@: one project with `Code.js` (as
-   Code.gs) and `appsscript.json` (Project Settings → Show
-   "appsscript.json"), or `clasp push` from this folder.
-5. **Deploy → New deployment → Web app**: Execute as *Me*, Who has access
-   *Anyone*. Copy the /exec URL.
-6. **Script properties** (all required): `GROUP`, `POST`, `WP_URL`,
-   `WP_USER`, `WP_APP_PASSWORD`, `API_KEY`. `GROUP` is quaker-town-crier@
-   or an existing test-…@ group; `POST` is ON, DRAFT or OFF, and ON is
-   allowed only with quaker-town-crier@ and https://midlothianfriends.org.
-   `API_KEY` is a random string (`openssl rand -hex 24`) that also goes in
-   the site's wp-config.php, with the web app URL from step 5:
-   `define( 'MFM_NEWS_WEBAPP', 'https://script.google.com/macros/s/…/exec' );`
-   `define( 'MFM_NEWS_KEY', '<API_KEY>' );`
-7. Run `testSetup` (approve the permissions) and read the log, then run
+   address, for each one, with its title as the name and "Treat as an alias"
+   ticked.
+3. **Groups:** admin@ must be an owner or manager of each group, and owners
+   and managers must be allowed to post. Everyone who will send must be an
+   owner or manager too, under the address they send from. "No email" for
+   admin@ and clerk@ is fine. Under "Post replies to", don't pick a setting
+   that overrides the editor's address.
+4. **WordPress:** user `qtc-publisher` (Author) with an application password.
+5. **Apps Script**, signed in as admin@: `clasp push` from this folder.
+6. **Script properties:** `ROUTES`, `WP_URL`, `WP_USER`, `WP_APP_PASSWORD`.
+7. Run `testSetup` and read the log. It sends nothing. "May send" should list
+   every editor, and clerk@ if the Clerk will send. Then run
    `installTriggers`.
 
-After changing the code: Deploy → Manage deployments → edit → Version: New
-version, so the website's calls use it. The /exec URL stays the same.
+To add an address later: steps 1 to 3 for it, one more entry in `ROUTES`, and
+`testSetup`. No code changes.
+
+`clasp push` takes effect at the next 10-minute check. There is no separate
+deployment for sending mail.
 
 ## How it behaves
 
-- Checked every 10 minutes; one review email per message, to its sender:
-  "Approval required for <subject>".
-- Replies (In-Reply-To, or a subject starting "Re:"), automatic mail and mail
-  from anyone who is not a manager or owner of `GROUP` are ignored.
-- Approve and Reject buttons open the website's Confirm News Email page
-  (`/news-confirm/`, mfm-docs plugin), which needs one more click (Confirm).
-  The website asks this script server to server, so the visitor's browser
-  never opens script.google.com (several signed-in Google accounts used to
-  break Apps Script pages), so mail scanners that open links can't decide
-  anything. The first decision counts; the page says so on later visits.
-- Approved messages go to `GROUP` from "Midlothian Friends Meeting News"
-  <mfm-news@>, Reply-To mfm-news-reply@ and the author. The website post
-  (published, draft or none, as `POST` says) is titled with the subject;
-  pictures and attachments go to the Media Library.
-- Mondays around 8 AM, admin@ gets a list (with Approve/Reject links) of
-  messages waiting more than 48 hours. No list when nothing is waiting.
-- Every message and decision is a row in the "MFM News log" Sheet in
-  admin@'s Drive (created on first use; its ID is in `LOG_SHEET_ID`).
-- If a required setting is missing or wrong, nothing is sent or posted,
-  admin@ gets one email naming the problem, and the pages say so.
-- If something fails, admin@ gets one email about it.
+- **Who may send:** owners and managers of that group, from the address that
+  is in the group. Gmail must also have confirmed the sender (DMARC, or DKIM
+  or SPF for domains without it), so a forged From line isn't enough.
+- **Never sent on:** mail from admin@ and its aliases (admin@ gets an alert),
+  automatic mail, and mail from anyone else (ignored).
+- **Notes to the editor**, each naming the subject, sender, time received,
+  address and group:
+  - *Sent:* it was emailed, when, and the website link if it was posted.
+  - *Not sent:* why. They aren't an owner or manager of that group, or the
+    message is a reply, is empty, has no subject, or is addressed to two of
+    the addresses at once. To correct and resend, start a new message; don't
+    reply or forward.
+  - *Delayed:* it hasn't gone after an hour; no need to send it again.
+  - *Problem:* it may or may not have gone; wait to hear from admin@.
+- **Each message is sent at most once.** It is marked as handled before
+  sending. If sending fails or is cut off, admin@ gets an alert, the editor
+  gets a *Problem* note, and the script doesn't try again. Failures before that point are retried every 10
+  minutes for up to 7 days.
+- **Website:** the post is titled with the subject; pictures and attachments
+  go to the Media Library. A corrected copy sent later makes a second post.
+- **Log:** every message is a row in the "MFM News log" Sheet in admin@'s
+  Drive. "Decided at" is when it was sent. Status is sent, failed, or check
+  (look in Sent to see whether it went). "Decided by", and the statuses
+  approved, rejected and pending, are from the version with a review step.
+- **Alerts** go straight into admin@'s Inbox, From "MFM Alerts" <noreply@>,
+  with subjects starting `[MFM News]` and then the mailing's subject. They
+  give the same details as the notes, plus the Gmail ID used in the log. Brief Google errors aren't reported;
+  an hour of failures is, once, and again when it recovers.
+
+## The old review step
+
+Until 26 Dec 2026 the sender approved each message through the website's
+Confirm News Email page (`/news-confirm/`, mfm-docs plugin). That page now
+only says approval is no longer used. It still asks this script's web app,
+so `API_KEY` stays until the page is removed from mfm-docs.
