@@ -81,7 +81,7 @@
  *                                              "Send mail as" setting instead of FROM_NAME below
  */
 
-var WEBHOOK_VERSION = '2026-11-23w26';
+var WEBHOOK_VERSION = '2026-12-15w27';
 var FROM_NAME = 'Midlothian Friends Meeting';   // used only if Gmail's "Send mail as" name can't be read
 var CODE_MINUTES = 30;
 var CODE_TRIES = 5;
@@ -635,7 +635,7 @@ function memberSave_(req) {
     var oldConsent = rowIndex === -1 ? { phone: CONSENT_DEFAULTS.phone, address: CONSENT_DEFAULTS.address }
                                      : readConsent_(data[rowIndex], cc);
     var consentChanged = !!newConsent && (newConsent.phone !== oldConsent.phone || newConsent.address !== oldConsent.address);
-    var agreedBefore = rowIndex !== -1 && !!termsDate_(data[rowIndex], cc);
+    var agreedBefore = rowIndex !== -1 && !!termsInEffect_(data[rowIndex], cc);   // w27: not if they left since
     var declined = rowIndex !== -1 && !!dateCell_(data[rowIndex][cc.declined]);
     var newTerms = wantsTerms && !agreedBefore;
     if (newTerms && req.terms !== true) {
@@ -860,7 +860,7 @@ function findByEmail_(email) {
   var key = emailKey_(email);   // jane.v.roberson@gmail.com finds janevroberson@gmail.com
   for (var i = 1; i < data.length; i++) {
     if (emailKey_(data[i][cols.email]) === key) {
-      var td = termsDate_(data[i], cc);
+      var td = termsInEffect_(data[i], cc);   // w27: an agreement from before they left isn't shown or counted
       return { rowIndex: i, record: rowToRecord_(data[i], cols), consent: readConsent_(data[i], cc),
                termsDate: td ? Utilities.formatDate(td, Session.getScriptTimeZone(), 'MMMM d, yyyy') : '',
                approved: !!dateCell_(data[i][cc.approved]), declined: !!dateCell_(data[i][cc.declined]),
@@ -896,6 +896,17 @@ function ensureConsentColumns_(sh) {
 
 /** The date the member agreed to the directory terms, or null. */
 function termsDate_(row, cc) { return dateCell_(row[cc.terms]); }
+
+/**
+ * The terms date, if the agreement still stands (w27): an agreement made before the person last left the
+ * directory (a later "Directory Left Date") no longer counts, so rejoining asks for the terms again.
+ */
+function termsInEffect_(row, cc) {
+  var t = termsDate_(row, cc);
+  if (!t) return null;
+  var left = dateCell_(row[cc.left]);
+  return left && left.getTime() > t.getTime() ? null : t;
+}
 
 /** A date cell (or a typed date), or null when blank or not a date. */
 function dateCell_(v) {
